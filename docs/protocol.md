@@ -346,7 +346,7 @@ All under the backend root; the page calls them relative (`api/...`). Every HTTP
 | `POST api/notify` | `{sessionId}` or `{sessionId: null}` | `{target, autoStart}`; `SESSION_UNKNOWN` unless a top-level conductor |
 | `POST api/mcp` | cc's tool call | below |
 
-The page's static files: `/` (and `/index.html`) and `/assets/<name>.(js\|css\|svg\|woff2)` from `frontend/dist`. An unbuilt UI answers 503 plain text. `/pluginBridge.js` and `/pluginTheme.css` are cc's and answer 404 standalone.
+The page's static files: `/` (and `/index.html`) and `/assets/<name>.(js\|css\|svg\|woff2)` from `frontend/dist`. An unbuilt UI answers 503 plain text. The page loads cc's `pluginBridge.js` and `pluginTheme.css` relatively (`../../pluginBridge.js`, `../../pluginTheme.css`), so they resolve under whatever URL prefix cc serves the page at. Standalone, `/pluginBridge.js` and `/pluginTheme.css` answer 404.
 
 ## MCP tools
 
