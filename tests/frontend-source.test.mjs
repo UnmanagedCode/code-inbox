@@ -45,13 +45,14 @@ test('UI sources contain no root-relative URL literal', () => {
   for (const file of sources) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), ROOT_RELATIVE, path.relative(root, file));
 });
 
-const HOST_URLS = ['/pluginBridge.js', '/pluginTheme.css'];
+// The page sits at the plugin root, so `../../` reaches the host root under any URL prefix cc is served at.
+const HOST_URLS = ['../../pluginBridge.js', '../../pluginTheme.css'];
 const refs = (html) => [...html.matchAll(/\b(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
 
-// Invariant: the only root-relative references are cc's bridge and theme, and the bridge loads first.
-test('index.html: the only root-relative references are the two host URLs', () => {
-  const rootRel = refs(fs.readFileSync(path.join(root, 'frontend', 'index.html'), 'utf8')).filter((r) => r.startsWith('/'));
-  assert.deepEqual(rootRel.sort(), [...HOST_URLS].sort());
+// Invariant: the only references that leave `./` are cc's bridge and theme, and the bridge loads first.
+test('index.html: the only non-./ references are the two host URLs', () => {
+  const external = refs(fs.readFileSync(path.join(root, 'frontend', 'index.html'), 'utf8')).filter((r) => !r.startsWith('./'));
+  assert.deepEqual(external.sort(), [...HOST_URLS].sort());
 });
 
 // Invariant: the built page loads its own assets relatively, with no inline script or style (CSP: 'self' only).
@@ -60,7 +61,7 @@ test('the built dist/index.html references only relative assets plus the host UR
   assert.ok(fs.existsSync(file), 'frontend/dist is missing: run `npm run prepare`');
   const html = fs.readFileSync(file, 'utf8');
   for (const r of refs(html)) assert.ok(HOST_URLS.includes(r) || r.startsWith('./assets/'), `unexpected reference ${r}`);
-  assert.ok(html.indexOf('/pluginBridge.js') < html.indexOf('<script type="module"'), 'the bridge script is first');
+  assert.ok(html.indexOf(HOST_URLS[0]) < html.indexOf('<script type="module"'), 'the bridge script is first');
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/, 'no inline scripts');
   assert.doesNotMatch(html, /\sstyle="/, 'no inline style attributes');
 });
