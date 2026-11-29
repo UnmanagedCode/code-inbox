@@ -1,0 +1,88 @@
+# Python hub (`hub-py/`)
+
+A second implementation of the hub ([hub.md](hub.md)) in Python: the same wire protocol, limits, behaviour and command line as `hub.js`, so existing clients connect to it unchanged. Both hubs read `wire/spec.json` and are held to the same vectors in `wire/vectors/`. Nothing is stored, no key is held, and it binds loopback unless `--host` is given.
+
+## Running it
+
+| | |
+|---|---|
+| Setup | `make setup-py`: creates `hub-py/.venv` (needs `python3` with the venv module; Debian/Ubuntu: `python3-venv`) and runs `pip install -e hub-py` (needs network for `cryptography`) |
+| Run | `make hub-py [HUB_HOST=H] [HUB_PORT=P]`, or `hub-py/.venv/bin/python -m code_inbox_hub [--host HOST] [--port PORT]`. `make hub-py` without the venv exits 1 with "run make setup-py" |
+| Flags, defaults, refusals, output, signals, exit codes | Exactly `hub.js`'s ([hub.md → Running the hub](hub.md#running-the-hub)); pinned by `wire/vectors/cli.json` against both CLIs. The usage text's first line names `python -m code_inbox_hub`. The argument parser is hand-written to mirror `util.parseArgs` in strict mode (no abbreviations, no short options, no positionals; `argparse` allows all three) |
+| Listen failure | Message on stderr, exit 1 (as Node's unhandled rejection) |
+| Platforms | Linux and macOS. The CLI uses `asyncio.SelectorEventLoop` and `signal.signal` + `call_soon_threadsafe` |
+
+## Packaging
+
+- `hub-py/pyproject.toml` is the single source for the minimum Python (`requires-python`) and the one dependency (`cryptography`, for Ed25519). The Makefile repeats neither.
+- `code_inbox_hub/wire.py` finds `wire/spec.json` relative to its own file, so the package runs from a checkout (the editable install), not from a wheel. `hub-py/tests/` is not packaged.
+- `hub-py/.venv/`, `__pycache__/` and `*.egg-info/` are git-ignored.
+
+## Modules
+
+| Python (`hub-py/code_inbox_hub/`) | Mirrors | Notes |
+|---|---|---|
+| `wire.py` | `src/wire.js` | Loads `wire/spec.json` read-only. `pattern()` compiles a spec's JS regex source with `$` → `\Z` and `re.ASCII`; always used through `fullmatch` |
+| `jsjson.py` | `JSON.parse` / `JSON.stringify` / `===` | See [JavaScript semantics](#javascript-semantics) |
+| `frames.py` | `FrameError`, `encodeFrame`, `createDecoder`, `parseHubFrame` | Schemas built from the spec's closed vocabulary of field kinds; a kind it lacks raises at import |
+| `identity.py` | `fingerprint`, `verifySignature` | Ed25519 through `cryptography`; see [Signature verdicts](#signature-verdicts) |
+| `records.py` | the announce path of `decodeRecord` | `decode_announce(bytes)` → payload or `None`: exactly the hub's test "decodes, and is an announce" |
+| `handshake.py` | `proofBytes`, `verifyProofs`, `newHandshakeNonce` | |
+| `addr.py` | `isHost`, `isLoopbackHost`, `validateHubListen` | IP literals follow Node's `net.isIP` (an IPv6 zone id allowed); loopback is explicit (127/8, `::1`, `::ffff:127/104`), never `ipaddress.is_loopback` |
+| `netio.py` | the subset of `net.Socket` / `net.Server` the hub uses | See [Write path](#write-path-netiolinksocket) |
+| `hubconn.py` | `createHubConn`, hub role | Same phases, deadlines and `onData` loop; teardown runs synchronously inside `close()` / `destroy()`. A `FrameError` closes the link with its code, any other exception destroys it; nothing is logged per connection |
+| `hub.py` | `createHub`, `HUB_LIMITS` | `create_hub(host, port, limits, create_server)` → `listen()` (async), `close()`, `stats()`. `limits` keys are Node's `HUB_LIMITS` names (camelCase); an unknown key raises. `stats()` has the same keys as Node's |
+| `__main__.py` | `hub.js` | Thin wiring |
+
+## Write path (`netio.LinkSocket`)
+
+The hub releases a stream's budget when each write leaves the process ([hub.md → Hub server behaviour](hub.md#hub-server-behaviour-srchubhubjs)). asyncio transports report only the total unsent size and pause/resume watermarks, never when one write finished; a steadily reading receiver would stay over budget and the hub would close streams Node keeps open. So `LinkSocket` owns the socket (non-blocking, `add_reader` / `add_writer`):
+
+- `write(buf, cb)` queues the chunk and adds its length to `writable_length`; unless corked it tries `send` at once. A chunk counts in full until its last byte is sent; then `writable_length` drops immediately and `cb(None)` runs one loop turn later (Node defers write callbacks the same way).
+- `cork()` / `uncork()` queue without sending (nested count) and resume.
+- `destroy()` aborts: closes the socket and calls every pending `cb` (deferred) with an error, so no budget stays held. `destroy_soon()` flushes (a corked socket included), shuts down the write side, then closes.
+- A failed `send` is reported a loop turn later (as Node reports it), so a `write` never tears hub state down from inside its caller.
+- EOF from the peer: the close event fires at once and the socket then runs `destroy_soon` (`allowHalfOpen: false`). Node fires `close` a moment later, after its own flush; the difference is not observable from outside the process.
+- `netio.Server.listen(port, host)` binds the **first** address `host` resolves to (as `dns.lookup` does; asyncio's `create_server` would bind all of them), with `SO_REUSEADDR`, dual-stack for `::` (`IPV6_V6ONLY=0`) and backlog 511. `TCP_NODELAY` is set at accept. Refusals at accept (`maxLinks`, `maxHandshaking`) close the socket before a hello is written.
+
+The roster pump is deferred with `loop.call_soon`, which runs after every I/O callback already ready, as `setImmediate` does: a registration that replaces another sends one `peer` and no `gone`.
+
+## JavaScript semantics
+
+The wire format is defined by what Node accepts; `jsjson.py` and the readers above reproduce it, pinned by `wire/vectors/frames.json` and `records.json`:
+
+- **Text:** frame text is decoded with replacement of invalid UTF-8 (as `Buffer.toString`); record payload text strictly. `NaN` / `Infinity` are refused, nesting too deep for the parser is "not JSON", a duplicate key keeps the last value.
+- **Numbers:** `1e0` and `2.0` are the integers 1 and 2 (`is_safe_integer`, which excludes `bool`; accepted values are normalized to `int` so the hub never writes `1.0`). `===` against an enum or `HELLO_VERSION` is `js_equal`: `true` is not 2.
+- **Base64url:** the pattern, then the length cap, then decode with padding added (a bad length refuses), then a canonical re-encode compare and the byte-range check. A `data.b` gets the pattern and length checks only; it is never decoded.
+- **Envelope:** once `v` is the number 1 and the other three are base64url strings, the canonical text is exactly `{"v":1,"key":…,"payload":…,"sig":…}`; the input must equal it.
+- **Output:** compact, insertion order, no `ASCII` escaping; every value the hub writes is ASCII-safe after validation.
+
+## Signature verdicts
+
+`identity.verify_signature` refuses a small-order public key or a small-order `R` (any of the eight small-order points, in canonical or non-canonical encoding, either sign bit) before calling OpenSSL, and otherwise relies on OpenSSL. The Python hub pins these verdicts explicitly rather than inheriting OpenSSL's: OpenSSL builds differ on them, and the hub must give the verdict Node gives. `wire/vectors/records.json` has the cases (an identity-point key, an honest key with `R` = the identity point, non-canonical encodings of the identity point).
+
+## Tests
+
+| File | Pins |
+|---|---|
+| `hub-py/tests/test_vectors.py` | every shared vector against the Python modules (a records vector asserts only `announce`) |
+| `hub-py/tests/test_netio.py` | `LinkSocket` over a `socketpair`: callback order, deferral and full-length counting of partial sends, cork/uncork, destroy firing pending callbacks, `destroy_soon` flushing, EOF |
+| `tests/hub.test.mjs` | every hub-server invariant on both hubs, as two subtests (`node`, `py`) per title |
+| `tests/pyhubCli.test.mjs` | `wire/vectors/cli.json` and the listening line, stderr, warning, signals and a real registration, against both CLIs |
+| `tests/makefilePy.test.mjs` | the `setup-py` / `hub-py` / `test-py` targets (dry runs and refusals; never the network) |
+
+Run: `make test-py` (the Python unit tests, then the Node suites above with `CODE_INBOX_REQUIRE_PYHUB=1`). `npm test` also runs the py subtests when the venv exists.
+
+### Test hooks
+
+`tests/hubImpls.mjs` runs the Node hub in-process and the Python hub as a subprocess of `hub-py/tests/harness.py`, so `tests/hub.test.mjs` can reach what it reaches in-process on the Node hub: `hub.stats()`, `hub.close()` and `accepted[i].cork()` / `uncork()` / `writableLength()`. Both adapters return promises-or-values; tests `await` them.
+
+- The harness is test-only: nothing in `code_inbox_hub` imports it, and it is not packaged. `python harness.py --port N --limits JSON` prints `listening <port>`, then answers JSON lines on stdin (`{"id","op","i"?}` → `{"id","ok"}` or `{"id","error"}`; ops `stats`, `cork`, `uncork`, `writableLength`, `close`). It records each accepted socket before the hub's accept check, as the Node adapter's `createServer` wrapper does. stdin EOF ends it.
+- `CODE_INBOX_PYTHON` names the interpreter (default `hub-py/.venv/bin/python`). The probe is `python -c "import cryptography, code_inbox_hub"`. When it fails, each py subtest is skipped with `Python hub unavailable (<reason>): run make setup-py`.
+- `CODE_INBOX_REQUIRE_PYHUB=1` makes the probe's failure throw instead, so the file fails; `make test-py` sets it.
+
+## Known limitations
+
+- **Windows is untested.** The hub drives sockets through `add_reader` / `add_writer`, which needs a selector loop.
+- **EOF teardown timing** differs by a loop turn from Node's ([Write path](#write-path-netiolinksocket)).
+- Runs from a checkout only (it reads `wire/spec.json` beside the package).

@@ -12,7 +12,7 @@ Wire format: [protocol.md → Hub link wire format](protocol.md#hub-link-wire-fo
 
 | | |
 |---|---|
-| Command | `node hub.js [--host HOST] [--port PORT]`, or `npm run hub -- …`, from a checkout. No `npm install` needed: no runtime dependencies |
+| Command | `node hub.js [--host HOST] [--port PORT]`, or `npm run hub -- …`, from a checkout. No `npm install` needed: no runtime dependencies. A Python implementation with the same behaviour and flags: `make hub-py` ([hub-py.md](hub-py.md)); both read `wire/spec.json` |
 | Makefile | `make hub` runs `make setup` (Node check against `engines.node` in `package.json`; installs nothing) and then `exec node hub.js` with the flags below. `make help` lists targets. `make install` / `make test` are `npm install` / `npm test`, not needed for a hub. `make -C <checkout> hub` works from anywhere |
 | `HUB_HOST`, `HUB_PORT` | Set on the make command line or in the environment; they become `--host` / `--port`. Empty (the default) leaves the flag out, so `hub.js`'s defaults apply and the hub stays on loopback unless `HUB_HOST` is set. Plain `HOST` / `PORT` are not read (`PORT` is the backend's variable). A refused value exits 2 through make, with `hub.js`'s usage. Stop with Ctrl-C or SIGTERM to the process group |
 | `--host` | Default `127.0.0.1`. Any IP literal or hostname; a wildcard (`0.0.0.0`, `::`) or an interface IP exposes the hub |
