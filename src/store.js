@@ -39,8 +39,8 @@ async function migrateSettings(file) {
   return next;
 }
 
-// notify.json: {inboxes: {inboxId: seq}, operators: {operatorId: {sessionId, step}}} (the notifier owns its content).
-const EMPTY_NOTIFY = { inboxes: {}, operators: {} };
+// notify.json (the notifier owns its content): {inboxes, operators, delivered}. A fresh object each time: callers keep it.
+const emptyNotify = () => ({ inboxes: {}, operators: {}, delivered: {} });
 
 const toLine = (e) => `${JSON.stringify({ seq: e.seq, id: e.id, route: e.route, bytes: Buffer.from(e.bytes).toString('base64') })}\n`;
 
@@ -91,7 +91,7 @@ export function createStore(dataDir, { log = console } = {}) {
         rejected: await readLines(file('rejected'), log),
         outbox: validOutbox(await readJson(file('outbox'), []), log),
         cursors: await readJson(file('cursors'), {}),
-        notify: await readJson(file('notify'), EMPTY_NOTIFY),
+        notify: await readJson(file('notify'), emptyNotify()),
         identities: validIdentities(await readJson(file('identities'), {}), log),
         // [{id, inbox, dead}]: the ids of records this install purged (docs/protocol.md → Closing an inbox).
         purged: await readLines(file('purged'), log),
@@ -99,7 +99,7 @@ export function createStore(dataDir, { log = console } = {}) {
         lastSeq,
       };
     },
-    loadNotify: () => readJson(file('notify'), EMPTY_NOTIFY),
+    loadNotify: () => readJson(file('notify'), emptyNotify()),
     // Appends one accepted record, durably; resolves its acceptance seq.
     appendAccepted({ id, route, bytes }) {
       return locked(async () => {

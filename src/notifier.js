@@ -45,14 +45,17 @@ export function createNotifier({
   engine, cc, store, schedule = unrefTimeout, now = Date.now, debounceMs = NOTIFY_DEBOUNCE_MS, retryMs = NOTIFY_RETRY_MS,
   spawnGraceMs = NOTIFY_SPAWN_GRACE_MS, spawnTimeoutMs = NOTIFY_SPAWN_TIMEOUT_MS, log = console,
 }) {
-  // notify.json: {inboxes: {inboxId: seq}, operators: {operatorId: {sessionId, step}}}. Written whole; changes are
-  // made synchronously before each save, so the last write (the store serializes them) carries every change.
-  // `step` is what is still owed to `sessionId`: 'title' (the title), 'prompt' (the start prompt), or null.
-  let state = { inboxes: {}, operators: {} };
+  // notify.json: {inboxes: {inboxId: seq}, operators: {operatorId: {sessionId, step}}, delivered: {inboxId: [seq]}}.
+  // Written whole; changes are made synchronously before each save, so the last write (the store serializes them)
+  // carries every change. `step` is what is still owed to `sessionId`: 'title' (the title), 'prompt' (the start
+  // prompt), or null. `delivered` holds seqs announced above their inbox's watermark: the watermark never passes a
+  // message still owed (or held by another prompt), so a later failure of that one loses nothing.
+  let state = { inboxes: {}, operators: {}, delivered: {} };
+  let stopped = false;
   let startedAt = now();
   const lanes = new Map(); // operatorId → {cancel, lastDelivery, lastError}
   const inFlight = new Set(); // the flushes running now
-  const claimed = new Map(); // inboxId → the highest seq inside a prompt in flight
+  const claimed = new Map(); // inboxId → the seqs inside prompts in flight
   const status = { autoStart: null };
   const save = () => store.saveNotify(state);
 
@@ -61,6 +64,21 @@ export function createNotifier({
   const operatorOf = (id) => operators().find((o) => o.id === id);
   const inboxIds = () => engine.listInboxes().map((b) => b.id);
   const mark = (inbox) => state.inboxes[inbox] ?? 0;
+  const isDone = (m) => state.delivered[m.inbox]?.includes(m.seq) ?? false;
+  const isHeld = (m) => claimed.get(m.inbox)?.has(m.seq) ?? false;
+
+  // Moves an inbox's watermark over the leading messages already announced; drops what it has passed.
+  function advance(inbox) {
+    const done = new Set(state.delivered[inbox] ?? []);
+    let wm = mark(inbox);
+    for (const m of engine.unseenSince(wm).filter((x) => x.inbox === inbox)) {
+      if (!done.has(m.seq)) break;
+      wm = m.seq;
+    }
+    state.inboxes[inbox] = wm;
+    const rest = [...done].filter((seq) => seq > wm);
+    if (rest.length) state.delivered[inbox] = rest; else delete state.delivered[inbox];
+  }
 
   // The mail routed to `opId` that no delivery has covered and no prompt in flight holds.
   function owed(opId) {
@@ -68,7 +86,7 @@ export function createNotifier({
     const ids = inboxIds();
     if (ids.length === 0) return [];
     return engine.unseenSince(Math.min(...ids.map(mark)))
-      .filter((m) => ops.routeOf(route, m.inbox) === opId && m.seq > mark(m.inbox) && m.seq > (claimed.get(m.inbox) ?? 0));
+      .filter((m) => ops.routeOf(route, m.inbox) === opId && m.seq > mark(m.inbox) && !isDone(m) && !isHeld(m));
   }
 
   // Inboxes that route to None take no notification: their watermark follows the engine. True when one moved.
@@ -76,7 +94,7 @@ export function createNotifier({
     const max = engine.maxSeq();
     let changed = false;
     for (const id of inboxIds()) {
-      if (ops.routeOf(routing(), id) === null && mark(id) < max) { state.inboxes[id] = max; changed = true; }
+      if (ops.routeOf(routing(), id) === null && mark(id) < max) { state.inboxes[id] = max; delete state.delivered[id]; changed = true; }
     }
     return changed;
   }
@@ -89,7 +107,7 @@ export function createNotifier({
 
   // A lane's flushes never overlap: a timer that fires while one is in flight re-arms instead.
   function arm(opId, ms) {
-    if (!operatorOf(opId)) return;
+    if (stopped || !operatorOf(opId)) return;
     const l = laneOf(opId);
     if (l.cancel) return;
     l.cancel = schedule(() => {
@@ -110,20 +128,24 @@ export function createNotifier({
   async function flush(opId, l) {
     const due = owed(opId);
     if (due.length === 0) return;
-    const held = new Map();
-    for (const m of due) held.set(m.inbox, Math.max(held.get(m.inbox) ?? 0, m.seq));
-    for (const [inbox, seq] of held) claimed.set(inbox, seq);
+    for (const m of due) {
+      if (!claimed.has(m.inbox)) claimed.set(m.inbox, new Set());
+      claimed.get(m.inbox).add(m.seq);
+    }
     const retry = (why) => { l.lastError = { at: now(), reason: why }; arm(opId, retryMs); };
     try {
-      await deliver(opId, l, due, held, retry);
+      await deliver(opId, l, due, retry);
     } finally {
-      for (const [inbox, seq] of held) if (claimed.get(inbox) === seq) claimed.delete(inbox);
+      for (const m of due) {
+        claimed.get(m.inbox)?.delete(m.seq);
+        if (claimed.get(m.inbox)?.size === 0) claimed.delete(m.inbox);
+      }
+      // Mail this flush held back from another operator, or that arrived meanwhile, is owed a prompt of its own.
+      armOwed();
     }
-    // Mail this flush held back from another operator, or that arrived meanwhile, is owed a prompt of its own.
-    armOwed();
   }
 
-  async function deliver(opId, l, due, held, retry) {
+  async function deliver(opId, l, due, retry) {
     let rows;
     try { rows = await cc.instances(); } catch (err) { return retry(err.message); }
     if (!operatorOf(opId)) return;
@@ -139,19 +161,24 @@ export function createNotifier({
       await save();
     }
     if (rec.step === 'title') {
-      try { await cc.setSessionTitle(rec.sessionId, operatorOf(opId).name); } catch (err) { return retry(`setting the title failed: ${err.message}`); }
+      const named = operatorOf(opId);
+      if (!named) return;
+      try { await cc.setSessionTitle(rec.sessionId, named.name); } catch (err) { return retry(`setting the title failed: ${err.message}`); }
       if (!operatorOf(opId)) return;
       rec.step = 'prompt';
       await save();
     }
     const text = notificationText(due, { inboxName: engine.inboxName, person: engine.person });
     const first = rec.step === 'prompt';
-    const { startPrompt } = operatorOf(opId);
+    const current = operatorOf(opId);
+    if (!current) return;
     let r;
-    try { r = await cc.sendPrompt(rec.sessionId, first && startPrompt ? `${startPrompt}\n\n${text}` : text); } catch (err) { return retry(err.message); }
+    try { r = await cc.sendPrompt(rec.sessionId, first && current.startPrompt ? `${current.startPrompt}\n\n${text}` : text); } catch (err) { return retry(err.message); }
     if (!r.delivered) return retry(`send_prompt refused: ${r.code}${r.reason ? ` (${r.reason})` : ''}`);
     // The mail was delivered: its inboxes' watermarks advance, even if the operator was deleted meanwhile.
-    for (const [inbox, seq] of held) state.inboxes[inbox] = Math.max(mark(inbox), seq);
+    const touched = new Set(due.map((m) => m.inbox));
+    for (const m of due) (state.delivered[m.inbox] ??= []).push(m.seq);
+    for (const inbox of touched) advance(inbox);
     if (operatorOf(opId)) {
       rec.step = null;
       l.lastDelivery = { at: now(), count: due.length, text, sessionId: rec.sessionId, spawned: first };
@@ -165,6 +192,7 @@ export function createNotifier({
     const op = ops.routeOf(routing(), inbox);
     if (op === null) {
       state.inboxes[inbox] = Math.max(mark(inbox), seq);
+      delete state.delivered[inbox];
       save().catch((err) => log.error(`code-inbox: saving notify.json failed: ${err.message}`));
     } else arm(op, debounceMs);
   }
@@ -195,14 +223,16 @@ export function createNotifier({
   return {
     async start() {
       const saved = await store.loadNotify();
-      state = { inboxes: saved.inboxes ?? {}, operators: saved.operators ?? {} };
+      state = { inboxes: { ...saved.inboxes }, operators: { ...saved.operators }, delivered: { ...saved.delivered } };
       startedAt = now();
+      stopped = false;
       if (sweepNone()) await save();
       engine.events.on('message', onMessage);
       armOwed();
     },
 
     stop() {
+      stopped = true;
       engine.events.off('message', onMessage);
       for (const l of lanes.values()) l.cancel?.();
       lanes.clear();

@@ -36,7 +36,14 @@ async function setup() {
   const operator = async (name = 'alpha', startPrompt = START) => (await a.notifier.createOperator({ name, startPrompt })).operator;
   // Hits to the routes the delivery sequence uses, in order.
   const sequence = () => cc.state.hits.filter((h) => !h.startsWith('GET ') && !h.includes('autostart'));
-  const waitFor = async (fn) => { while (!fn()) await new Promise((r) => setImmediate(r)); };
+  // Bounded: a regression fails the test instead of hanging it.
+  const waitFor = async (fn, what = 'condition') => {
+    const deadline = Date.now() + 3000;
+    while (!fn()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setImmediate(r));
+    }
+  };
   return { cc, clock, shareDir, a, b, P, T, tick, fromBob, operator, sequence, waitFor, close: async () => { await a.close(); await b.close(); cc.close(); } };
 }
 
@@ -309,8 +316,7 @@ test('a message in flight is announced once even when its inbox is reassigned', 
   await s.waitFor(() => release);
   await s.a.notifier.assignInbox(s.P, beta.id);
   s.cc.state.sendPrompt = null;
-  s.clock.advance(NOTIFY_DEBOUNCE_MS); // beta's debounce, if it had anything owed
-  await new Promise((r) => setTimeout(r, 50)); // long enough for a flush against the local fake cc
+  s.clock.advance(NOTIFY_DEBOUNCE_MS); // beta's debounce, if it had anything owed: its flush would not wait on the network
   assert.equal(s.cc.state.prompts.length, 2, "beta's flush excludes the message in flight");
   assert.equal(s.cc.state.spawns.length, 1, 'beta starts no conductor for it');
   release();
@@ -387,5 +393,72 @@ test('deleting an operator mid-flush leaves nothing of it in notify.json', async
   const saved = JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8'));
   assert.deepEqual(saved.operators, {});
   assert.deepEqual(s.a.notifier.view().operators, []);
+  await s.close();
+});
+
+// Invariant: every message ends up delivered once or still owed: a delivery never advances an inbox's watermark past
+// a lower message another prompt still holds, and never repeats a message it already delivered.
+test('a held prompt that fails after its inbox was reassigned is still owed, and nothing is announced twice', async () => {
+  const s = await setup();
+  const alpha = await s.operator('alpha');
+  const beta = await s.operator('beta');
+  await s.a.notifier.setDefaultOperator(alpha.id);
+  await s.fromBob();
+  await s.tick(); // alpha gets a conductor
+  let release;
+  s.cc.state.sendPrompt = ({ sessionId }) => (sessionId === 'N1' ? new Promise((r) => { release = r; }) : null);
+  await s.fromBob(); // X: held in alpha's prompt
+  s.clock.advance(NOTIFY_DEBOUNCE_MS);
+  await s.waitFor(() => release, "alpha's held send_prompt");
+  await s.a.notifier.assignInbox(s.P, beta.id);
+  await s.fromBob(); // Y: newer, delivered by beta while X is held
+  s.clock.advance(NOTIFY_DEBOUNCE_MS);
+  await s.waitFor(() => s.cc.state.prompts.some((p) => p.sessionId !== 'N1'), "beta's prompt");
+  release({ status: 200, body: { ok: false, code: 'SESSION_NOT_LIVE', reason: 'gone' } });
+  await s.a.notifier.settled();
+  assert.equal(s.a.notifier.view().operators.find((o) => o.name === 'beta').owed, 1, 'the held message is owed again');
+  await s.tick();
+  const toBeta = s.cc.state.prompts.filter((p) => p.sessionId !== 'N1');
+  assert.equal(toBeta.length, 2);
+  assert.equal(toBeta.every((p) => /: 1 from bob/.test(p.text)), true);
+  await s.tick(NOTIFY_RETRY_MS);
+  assert.equal(s.cc.state.prompts.filter((p) => p.sessionId !== 'N1').length, 2, 'nothing announced a third time');
+  assert.equal(s.a.notifier.view().operators.every((o) => o.owed === 0), true);
+  await s.close();
+});
+
+// Invariant: stop() is final: a flush still in flight when it is called arms no lane afterwards.
+test('a flush in flight at stop() re-arms nothing', async () => {
+  const s = await setup();
+  const op = await s.operator();
+  await s.a.notifier.setDefaultOperator(op.id);
+  let release;
+  s.cc.state.sendPrompt = () => new Promise((r) => { release = r; });
+  await s.fromBob();
+  s.clock.advance(NOTIFY_DEBOUNCE_MS);
+  await s.waitFor(() => release, 'the held send_prompt');
+  s.a.notifier.stop();
+  release({ status: 200, body: { ok: false, code: 'SESSION_NOT_LIVE', reason: 'gone' } });
+  await s.a.notifier.settled();
+  assert.equal(s.clock.pending(), 0);
+  await s.close();
+});
+
+// Invariant: deleting an operator while its conductor is being titled leaves nothing of it and sends no prompt.
+test('deleting an operator during the title step persists nothing and sends nothing', async () => {
+  const s = await setup();
+  const op = await s.operator();
+  await s.a.notifier.setDefaultOperator(op.id);
+  let release;
+  s.cc.state.setTitle = () => new Promise((r) => { release = r; });
+  await s.fromBob();
+  s.clock.advance(NOTIFY_DEBOUNCE_MS);
+  await s.waitFor(() => release, 'the held title');
+  await s.a.notifier.setDefaultOperator(null);
+  await s.a.notifier.deleteOperator(op.id);
+  release({ status: 200, body: { ok: true } });
+  await s.a.notifier.settled();
+  assert.deepEqual(s.cc.state.prompts, []);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8')).operators, {});
   await s.close();
 });

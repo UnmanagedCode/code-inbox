@@ -146,3 +146,15 @@ test('appendPurged round-trips through load; a torn last line is skipped', async
   assert.deepEqual(loaded.purged, entries);
   assert.equal(log.lines.length, 1);
 });
+
+// Invariant: a data dir with no notify.json gets a fresh default each time: two installs in one process never share
+// watermarks.
+test('the missing-notify default is never shared between stores', async () => {
+  const one = createStore(tmpDir());
+  const two = createStore(tmpDir());
+  const first = await one.loadNotify();
+  first.inboxes.x = 9;
+  assert.deepEqual((await two.loadNotify()).inboxes, {});
+  assert.deepEqual((await one.loadNotify()).inboxes, {});
+  assert.notEqual((await one.load()).notify, (await two.load()).notify);
+});

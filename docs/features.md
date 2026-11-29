@@ -146,7 +146,7 @@ Every agent of the install is offered every tool in `conductor.plugin.json` (`au
 - **Routing:** an inbox's operator is its own assignment, else the default operator, else none. Mail in an inbox that routes to none is never notified and stays unread.
 - **When:** a message from another install is accepted in an inbox this install belongs to; this install's own messages never are.
 - **Watermarks are per inbox** (the highest acceptance seq announced or passed over):
-  1. An inbox's watermark advances when a delivery that covered it succeeds.
+  1. An inbox's watermark advances when a delivery that covered it succeeds, and never past a message that is still owed or held by another prompt in flight.
   2. Reassigning an inbox does not move its watermark: its undelivered mail follows it to the new operator, and delivered mail is never announced again.
   3. An inbox that routes to none advances as mail is accepted, and when routing changes to none: mail owed then is dropped, and routing it to an operator later announces only newer mail.
   - An inbox this install joins and routes to an operator announces its accepted history, once.

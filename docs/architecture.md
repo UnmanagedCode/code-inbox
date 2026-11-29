@@ -60,8 +60,9 @@ purged.ndjson               append-only {id, inbox, dead} of records a purge rem
                             fsynced; a torn line is skipped (protocol.md → Closing an inbox)
 outbox.json                 [{route, to: [fp], bytes}] not yet delivered; `to: []` is a write still owed; invalid entries are dropped on load
 cursors.json                inbox id → read cursor (an acceptance seq)
-notify.json                 {inboxes: {inboxId: seq}, operators: {operatorId: {sessionId, step: 'title' | 'prompt' | null}}}: the per-inbox
-                            watermarks (acceptance seqs) and each operator's remembered conductor; `step` is what is still owed to it
+notify.json                 {inboxes: {inboxId: seq}, operators: {operatorId: {sessionId, step: 'title' | 'prompt' | null}}, delivered: {inboxId: [seq]}}:
+                            the per-inbox watermarks (acceptance seqs), each operator's remembered conductor (`step` is what is still owed to it),
+                            and the seqs announced above their inbox's watermark
 pull-cursors.json           {peerFp: {routeKey: seq}}: the network pull cursors (the peer's acceptance seqs over what it serves on that route)
 files/blobs/<sha256>        0600 verified file bytes, one copy however many messages cite the sha256 (files/: 0700)
 files/upload/.tmp-<32hex>   a file being hashed for a send; cleared at boot
@@ -129,10 +130,12 @@ Cursors, unread counts, the notifier's per-inbox watermarks and `read_messages {
 ## Notifier lifecycle
 
 - **Start:** loads `notify.json`; records the start time; advances the watermark of every inbox that routes to None (`sweepNone`); listens for `message` events; arms each operator that is owed mail.
-- **Owed mail** (`owed(operatorId)`) is derived, never counted: `engine.unseenSince`, valid messages from others in this install's inboxes, routed to the operator, above the inbox's watermark and above its claim. So a restart neither loses nor repeats a notification.
+- **Owed mail** (`owed(operatorId)`) is derived, never counted: `engine.unseenSince`, valid messages from others in this install's inboxes, routed to the operator, above the inbox's watermark, not in `delivered` and not claimed. So a restart neither loses nor repeats a notification.
 - **`message` event:** an inbox routing to None advances its watermark to the message; otherwise the routed operator's lane is armed at `NOTIFY_DEBOUNCE_MS`.
 - **Lanes:** one per operator, created lazily, never waiting on each other. A lane's flushes never overlap: a timer that fires while one is in flight re-arms instead.
-- **Claims:** a flush claims the highest seq per inbox in its prompt until it finishes, so a message is in at most one prompt in flight, even when its inbox is reassigned meanwhile. When a flush ends, every operator with owed mail is armed.
+- **Claims** are per message: a flush claims the seqs in its prompt until it finishes, so a message is in at most one prompt in flight, even when its inbox is reassigned meanwhile. When a flush ends (delivered, refused or thrown), every operator with owed mail is armed.
+- **Watermark advance:** a delivered seq joins the inbox's `delivered`, and the watermark moves only over the leading messages that are announced. A message still held by another prompt, or owed, stops it, so that message is never lost if its prompt fails, and what was delivered above it is not repeated.
+- **`stop()`** is final: no lane is armed afterwards, even by a flush still in flight.
 - **Flush** (one operator, after `NOTIFY_DEBOUNCE_MS`), re-reading the operator after every await (a deleted one stops, persisting nothing for itself):
   1. Claim the owed mail; GET instances.
   2. Remembered conductor live (`isLiveRow`)? If not and one is remembered, wait (`retry`) while less than `NOTIFY_SPAWN_GRACE_MS` has passed since the notifier started: cc may still be restoring it. Otherwise `POST /api/instances`, then **immediately** remember `{sessionId, step: 'title'}`, so a later failure never spawns a second conductor.
