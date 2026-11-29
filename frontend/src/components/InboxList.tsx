@@ -28,7 +28,7 @@ export function InboxList({ inboxes, selfFp, open, operators, assignments, defau
           {inboxes.map((b) => (
             <li key={b.id} className="row inbox-row">
               <button type="button" data-variant="ghost" className="grow left" onClick={() => open(b.id)}>
-                <strong>{inboxLabel(b, selfFp)}</strong> <span className="muted">{b.kind}, {b.members.length} members</span>
+                <span><strong>{inboxLabel(b, selfFp)}</strong> <span className="muted">{b.kind}, {b.members.length} members</span></span>
               </button>
               {b.unread > 0 && <span className="badge" aria-label={`${b.unread} unread`}>{b.unread}</span>}
               {operators.length > 0 && (
