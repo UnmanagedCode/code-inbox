@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ensurePrivateDir, readJson, writeFileAtomic, writeJson } from './fsAtomic.js';
 import { withLock } from './mutex.js';
+import { EMPTY_ROUTING } from './operators.js';
 import { FP_RE, decodeRecord } from './records.js';
 import { isRoute } from './transport/index.js';
 
@@ -24,7 +25,8 @@ export const FILES = {
 };
 
 // `announced`: the name this install last announced (its announce is re-signed from it at every boot), or null.
-export const DEFAULT_SETTINGS = { name: null, announced: null, transport: null, notifyTarget: null };
+// `routing`: the operators and which inbox goes to which (src/operators.js owns its content).
+export const DEFAULT_SETTINGS = { name: null, announced: null, transport: null, routing: EMPTY_ROUTING };
 
 // One-shot settings migration: {shareDir} becomes transport {kind:'file-share', dir} (null: none), and the
 // shareDir key is dropped. Resolves the settings as stored; writes only when something changed.
@@ -36,6 +38,9 @@ async function migrateSettings(file) {
   await writeJson(file, next);
   return next;
 }
+
+// notify.json (the notifier owns its content): {inboxes, operators, delivered}. A fresh object each time: callers keep it.
+const emptyNotify = () => ({ inboxes: {}, operators: {}, delivered: {} });
 
 const toLine = (e) => `${JSON.stringify({ seq: e.seq, id: e.id, route: e.route, bytes: Buffer.from(e.bytes).toString('base64') })}\n`;
 
@@ -86,7 +91,7 @@ export function createStore(dataDir, { log = console } = {}) {
         rejected: await readLines(file('rejected'), log),
         outbox: validOutbox(await readJson(file('outbox'), []), log),
         cursors: await readJson(file('cursors'), {}),
-        notify: await readJson(file('notify'), { watermark: 0 }),
+        notify: await readJson(file('notify'), emptyNotify()),
         identities: validIdentities(await readJson(file('identities'), {}), log),
         // [{id, inbox, dead}]: the ids of records this install purged (docs/protocol.md → Closing an inbox).
         purged: await readLines(file('purged'), log),
@@ -94,7 +99,7 @@ export function createStore(dataDir, { log = console } = {}) {
         lastSeq,
       };
     },
-    loadNotify: () => readJson(file('notify'), { watermark: 0 }),
+    loadNotify: () => readJson(file('notify'), emptyNotify()),
     // Appends one accepted record, durably; resolves its acceptance seq.
     appendAccepted({ id, route, bytes }) {
       return locked(async () => {

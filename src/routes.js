@@ -1,3 +1,4 @@
+import { isLiveRow } from './cc.js';
 import { CodedError } from './errors.js';
 import { createServer } from './http.js';
 
@@ -19,10 +20,13 @@ export const STATUS = {
   INVITE_UNKNOWN: 404,
   REQUEST_UNKNOWN: 404,
   IDENTITY_UNKNOWN: 404,
-  SESSION_UNKNOWN: 404,
   MESSAGE_UNKNOWN: 404,
   FILE_NOT_HELD: 404,
   FILE_NONE: 409,
+  OPERATOR_INVALID: 400,
+  OPERATOR_UNKNOWN: 404,
+  OPERATOR_NAME_TAKEN: 409,
+  OPERATOR_IN_USE: 409,
   NOT_MEMBER: 409,
   TRANSPORT_UNCONFIGURED: 409,
   LISTEN_FAILED: 409,
@@ -42,10 +46,6 @@ export const STATUS = {
 
 export const statusFor = (err) => (err instanceof CodedError ? STATUS[err.code] ?? 409 : 500);
 
-// A top-level conductor: cc's `isConductorInstance` (project '.conduct', not itself conducted).
-const isTopConductor = (row) => row.project === '.conduct' && !row.conducted;
-const isLive = (row) => row.status !== 'exited' && row.status !== 'crashed';
-
 const field = (body, k) => (body && typeof body === 'object' ? body[k] : undefined);
 
 export function buildRoutes({ engine, notifier, cc, mcp }) {
@@ -62,10 +62,13 @@ export function buildRoutes({ engine, notifier, cc, mcp }) {
       method: 'GET', path: /^\/api\/sessions$/,
       handler: async () => {
         const rows = await cc.instances();
-        const sessions = rows.filter(isTopConductor).map((r) => ({ sessionId: r.sessionId, label: r.displayLabel ?? r.sessionId, status: r.status, live: isLive(r) }));
+        const sessions = notifier.view().operators.filter((o) => o.sessionId).map((o) => {
+          const row = rows.find((r) => r.sessionId === o.sessionId);
+          return { operatorId: o.id, sessionId: o.sessionId, status: row?.status ?? null, displayStatus: row?.displayStatus ?? null, live: row ? isLiveRow(row) : false };
+        });
         let plugin = null;
         try { plugin = await cc.pluginStatus(); } catch { /* the session list still answers */ }
-        return { sessions, target: engine.settings().notifyTarget, autoStart: plugin?.autoStart ?? null };
+        return { sessions, autoStart: plugin?.autoStart ?? null };
       },
     },
     post(/^\/api\/identity$/, ({ body }) => engine.setName(field(body, 'name'))),
@@ -92,14 +95,11 @@ export function buildRoutes({ engine, notifier, cc, mcp }) {
       method: 'GET', path: new RegExp(`^/api/inboxes/${id}/messages/${id}/file$`),
       handler: ({ params }) => ({ download: engine.fileFor(params[0], params[1]) }),
     },
-    post(/^\/api\/notify$/, async ({ body }) => {
-      const sessionId = field(body, 'sessionId');
-      if (sessionId === null) return notifier.setTarget(null);
-      if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) throw new CodedError('BAD_REQUEST', 'sessionId must be a session id or null');
-      const row = (await cc.instances()).find((r) => r.sessionId === sessionId);
-      if (!row || !isTopConductor(row)) throw new CodedError('SESSION_UNKNOWN', 'no top-level conductor session with that id');
-      return notifier.setTarget({ sessionId, label: String(row.displayLabel ?? sessionId).slice(0, 200) });
-    }),
+    post(/^\/api\/operators$/, ({ body }) => notifier.createOperator(body)),
+    post(new RegExp(`^/api/operators/${id}/update$`), ({ params, body }) => notifier.updateOperator(params[0], body)),
+    post(new RegExp(`^/api/operators/${id}/delete$`), ({ params }) => notifier.deleteOperator(params[0])),
+    post(new RegExp(`^/api/inboxes/${id}/operator$`), ({ params, body }) => notifier.assignInbox(params[0], field(body, 'operatorId'))),
+    post(/^\/api\/default-operator$/, ({ body }) => notifier.setDefaultOperator(field(body, 'operatorId'))),
     post(/^\/api\/mcp$/, ({ body }) => mcp.handle(body)),
   ];
 }

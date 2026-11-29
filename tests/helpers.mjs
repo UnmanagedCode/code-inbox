@@ -138,11 +138,14 @@ export function tree(dir) {
 // ---- a fake cc at the HTTP boundary (no live cc in any test) ----
 
 // Serves the cc routes code-inbox calls: GET /api/instances (state.instances), GET /api/plugins, POST
-// /mcp/tools/send_prompt and POST /api/plugins/:id/autostart. Every request lands in `state.hits` as
-// "<METHOD> <path>"; send_prompt bodies in `state.prompts`, autostart bodies in `state.autostart`.
-// `state.sendPrompt(body)` may answer send_prompt instead: {status, body}, or a promise of it (to hold the answer). `env` is what cc.js reads.
+// /mcp/tools/send_prompt, POST /api/plugins/:id/autostart, POST /api/instances (a spawn) and PUT
+// /api/sessions/:sid/title. Every request lands in `state.hits` as "<METHOD> <path>"; send_prompt bodies in
+// `state.prompts`, autostart bodies in `state.autostart`, spawn bodies in `state.spawns`, titles in `state.titles`.
+// `state.sendPrompt(body)`, `state.spawn(body)` and `state.setTitle({sessionId, title})` may answer instead:
+// {status, body}, or a promise of it (to hold the answer). Left unset, a spawn mints N1, N2, … and lists it as an
+// idle conductor row; `env` is what cc.js reads.
 export async function fakeCc({ instances = [] } = {}) {
-  const state = { instances, hits: [], prompts: [], autostart: [], sendPrompt: null, autoStart: false };
+  const state = { instances, hits: [], prompts: [], autostart: [], spawns: [], titles: [], sendPrompt: null, spawn: null, setTitle: null, autoStart: false };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     state.hits.push(`${req.method} ${url.pathname}`);
@@ -151,7 +154,7 @@ export async function fakeCc({ instances = [] } = {}) {
     req.on('end', async () => {
       const reply = (body, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
       const json = () => JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-      if (req.method === 'POST' && !/^application\/json/.test(req.headers['content-type'] ?? '')) return reply({ error: 'unsupported media type' }, 415);
+      if (req.method !== 'GET' && !/^application\/json/.test(req.headers['content-type'] ?? '')) return reply({ error: 'unsupported media type' }, 415);
       if (req.method === 'GET' && url.pathname === '/api/instances') return reply(state.instances);
       if (req.method === 'GET' && url.pathname === '/api/plugins') return reply({ rows: [{ id: 'code-inbox', autoStart: state.autoStart, state: 'running' }], notices: [] });
       if (req.method === 'POST' && url.pathname === '/mcp/tools/send_prompt') {
@@ -160,6 +163,24 @@ export async function fakeCc({ instances = [] } = {}) {
         const hooked = await state.sendPrompt?.(body);
         if (hooked) return reply(hooked.body, hooked.status);
         return reply({ sessionId: body.sessionId, status: 'turn' });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/instances') {
+        const body = json();
+        state.spawns.push(body);
+        const hooked = await state.spawn?.(body);
+        if (hooked) return reply(hooked.body, hooked.status);
+        const sessionId = `N${state.spawns.length}`;
+        const row = conductorRow(sessionId, 'idle');
+        state.instances.push(row);
+        return reply(row, 201);
+      }
+      const title = url.pathname.match(/^\/api\/sessions\/([^/]+)\/title$/);
+      if (req.method === 'PUT' && title) {
+        const entry = { sessionId: decodeURIComponent(title[1]), ...json() };
+        state.titles.push(entry);
+        const hooked = await state.setTitle?.(entry);
+        if (hooked) return reply(hooked.body, hooked.status);
+        return reply({ ok: true, sessionId: entry.sessionId, title: entry.title, maxLength: 100 });
       }
       const auto = url.pathname.match(/^\/api\/plugins\/([^/]+)\/autostart$/);
       if (req.method === 'POST' && auto) {

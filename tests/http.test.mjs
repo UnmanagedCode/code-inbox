@@ -7,7 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { BODY_MAX_BYTES } from '../src/records.js';
 import { CSP } from '../src/http.js';
-import { PAGE_HEADERS, conductorRow, fakeCc, listen, makeInstall, makeNetwork, mcpCall, request, syncAll, tmpDir } from './helpers.mjs';
+import { PAGE_HEADERS, fakeCc, listen, makeInstall, makeNetwork, mcpCall, request, syncAll, tmpDir } from './helpers.mjs';
 
 const hasSecurityHeaders = (r) => {
   assert.equal(r.headers['content-security-policy'], CSP, `CSP on ${r.status}`);
@@ -103,7 +103,7 @@ test('an unbuilt UI answers 503; a built one serves index.html', async () => {
 
 // Invariant: the page's routes drive every human operation end to end.
 test('the REST routes drive the human operations', async () => {
-  const cc = await fakeCc({ instances: [conductorRow('S1')] });
+  const cc = await fakeCc({ instances: [] });
   const shareDir = tmpDir('code-inbox-share-');
   const a = await makeInstall(null, { env: cc.env });
   const b = await makeInstall(null);
@@ -141,13 +141,13 @@ test('the REST routes drive the human operations', async () => {
   await ok(a, 'POST', `/api/inboxes/${team}/members/${c.fp}/remove`, {});
   await syncAll(all);
   assert.deepEqual(members(b), ['alice', 'bob']);
-  // notifications: the session list and the target
-  const sessions = await ok(a, 'GET', '/api/sessions');
-  assert.deepEqual(sessions.sessions.map((s) => s.sessionId), ['S1']);
-  await ok(a, 'POST', '/api/notify', { sessionId: 'S1' });
-  assert.equal((await ok(a, 'GET', '/api/state')).notify.target.sessionId, 'S1');
-  await ok(a, 'POST', '/api/notify', { sessionId: null });
-  assert.equal((await ok(a, 'GET', '/api/state')).notify.target, null);
+  // operators: create, route an inbox, set the default, read it back
+  const { operator } = await ok(a, 'POST', '/api/operators', { name: 'triage', startPrompt: 'Triage mail.' });
+  await ok(a, 'POST', `/api/inboxes/${team}/operator`, { operatorId: operator.id });
+  await ok(a, 'POST', '/api/default-operator', { operatorId: operator.id });
+  const notify = (await ok(a, 'GET', '/api/state')).notify;
+  assert.deepEqual([notify.operators.map((o) => o.name), notify.assignments, notify.defaultOperator], [['triage'], { [team]: operator.id }, operator.id]);
+  assert.deepEqual((await ok(a, 'GET', '/api/sessions')).sessions, []);
   for (const x of all) await x.close();
   cc.close();
 });

@@ -11,12 +11,21 @@ export interface JoinRequest { id: string; inbox: string; inboxName: string | nu
 
 export interface SharedInbox { id: string; name: string; owner: Person; memberCount: number | null; isMember: boolean; isOwner: boolean; requestPending: boolean }
 
-export interface NotifyView {
-  target: { sessionId: string; label: string } | null;
-  watermark: number;
+export interface OperatorView {
+  id: string;
+  name: string;
+  startPrompt: string;
+  sessionId: string | null;
+  step: 'title' | 'prompt' | null;
   owed: number;
-  lastDelivery: { at: number; count: number; text: string } | null;
+  lastDelivery: { at: number; count: number; text: string; sessionId: string; firstPrompt: boolean } | null;
   lastError: { at: number; reason: string } | null;
+}
+
+export interface NotifyView {
+  operators: OperatorView[];
+  assignments: Record<string, string>;
+  defaultOperator: string | null;
   autoStart: { ok: boolean; autoStart?: boolean; code?: string; error?: string } | null;
 }
 
@@ -62,4 +71,5 @@ export interface State {
   notify: NotifyView;
 }
 
-export interface Session { sessionId: string; label: string; status: string; live: boolean }
+// One operator's remembered conductor, joined to cc's row for it (null status: cc lists no such session).
+export interface Session { operatorId: string; sessionId: string; status: string | null; displayStatus: string | null; live: boolean }

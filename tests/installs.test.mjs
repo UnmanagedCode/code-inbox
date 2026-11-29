@@ -374,7 +374,7 @@ test('an invalid stored transport boots unconfigured with its error', async (t) 
     const dataDir = tmpDir('code-inbox-data-');
     fs.mkdirSync(dataDir, { recursive: true });
     const stored = typeof transport.dir === 'function' ? { ...transport, dir: transport.dir(dataDir) } : transport;
-    fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: stored, notifyTarget: null }));
+    fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: stored }));
     const x = await makeInstall(null, { dataDir });
     t.after(() => x.close());
     const st = x.engine.state().transport;
@@ -391,7 +391,7 @@ test('an invalid stored transport boots unconfigured with its error', async (t) 
 test('a stored share dir absent at boot stays configured and is picked up once it appears', async (t) => {
   const shareDir = path.join(tmpDir('code-inbox-mount-'), 'share');
   const dataDir = tmpDir('code-inbox-data-');
-  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: { kind: 'file-share', dir: shareDir }, notifyTarget: null }));
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: { kind: 'file-share', dir: shareDir } }));
   const a = await makeInstall(null, { dataDir });
   t.after(() => a.close());
   const st = a.engine.state().transport;

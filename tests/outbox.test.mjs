@@ -61,7 +61,7 @@ test('an announce addressed to nobody, written while the share is missing, reach
   const clock = fakeClock();
   const shareDir = path.join(tmpDir('code-inbox-mount-'), 'share');
   const dataDir = tmpDir('code-inbox-data-');
-  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: { kind: 'file-share', dir: shareDir }, notifyTarget: null }));
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: { kind: 'file-share', dir: shareDir } }));
   const a = await makeInstall(null, { dataDir, schedule: clock.schedule });
   t.after(() => a.close());
   await a.engine.announce(); // no identity known: `to` is []
@@ -221,7 +221,7 @@ test('a share dir without its root takes no write until the root appears', async
   const clock = fakeClock();
   const shareDir = tmpDir('code-inbox-mountpoint-');
   const dataDir = tmpDir('code-inbox-data-');
-  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: { kind: 'file-share', dir: shareDir }, notifyTarget: null }));
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: { kind: 'file-share', dir: shareDir } }));
   const a = await makeInstall(null, { dataDir, schedule: clock.schedule });
   t.after(() => a.close());
   await a.engine.announce();
@@ -251,7 +251,7 @@ test('a share that appears as a link above the data dir is refused SHARE_UNSAFE 
   const dataDir = path.join(base, 'data');
   fs.mkdirSync(dataDir);
   const shareDir = path.join(tmpDir('code-inbox-mnt-'), 'share');
-  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: { kind: 'file-share', dir: shareDir }, notifyTarget: null }));
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ name: 'alice', transport: { kind: 'file-share', dir: shareDir } }));
   const a = await makeInstall(null, { dataDir, schedule: clock.schedule });
   t.after(() => a.close());
   await a.engine.announce(); // queued: the share is not there

@@ -1,4 +1,4 @@
-import type { Message, Session, State } from './types';
+import type { Message, OperatorView, Session, State } from './types';
 
 // A refused request: `code` is the backend's machine code (e.g. NOT_MEMBER), when it sent one.
 export class ApiError extends Error {
@@ -28,7 +28,7 @@ const seg = encodeURIComponent;
 export const api = {
   state: () => call<State>('GET', 'api/state'),
   messages: (inbox: string) => call<{ inbox: string; messages: Message[] }>('GET', `api/inboxes/${seg(inbox)}/messages`),
-  sessions: () => call<{ sessions: Session[]; target: State['notify']['target']; autoStart: boolean | null }>('GET', 'api/sessions'),
+  sessions: () => call<{ sessions: Session[]; autoStart: boolean | null }>('GET', 'api/sessions'),
   setName: (name: string) => call('POST', 'api/identity', { name }),
   setShare: (dir: string) => call('POST', 'api/share', { dir }),
   setNetwork: (cfg: { listen: { host?: string; port?: number | string } | null; connections: string[] }) => call('POST', 'api/network', cfg),
@@ -44,7 +44,11 @@ export const api = {
   leaveInbox: (inbox: string) => call<{ id: string }>('POST', `api/inboxes/${seg(inbox)}/leave`),
   removeMember: (inbox: string, fp: string) => call('POST', `api/inboxes/${seg(inbox)}/members/${seg(fp)}/remove`),
   send: (inbox: string, body: string) => call<{ id: string; inbox: string }>('POST', `api/inboxes/${seg(inbox)}/messages`, { body }),
-  setNotify: (sessionId: string | null) => call('POST', 'api/notify', { sessionId }),
+  createOperator: (name: string, startPrompt: string) => call<{ operator: OperatorView }>('POST', 'api/operators', { name, startPrompt }),
+  updateOperator: (id: string, name: string, startPrompt: string) => call<{ operator: OperatorView }>('POST', `api/operators/${seg(id)}/update`, { name, startPrompt }),
+  deleteOperator: (id: string) => call<{ id: string }>('POST', `api/operators/${seg(id)}/delete`),
+  assignInbox: (inbox: string, operatorId: string | null) => call('POST', `api/inboxes/${seg(inbox)}/operator`, { operatorId }),
+  setDefaultOperator: (operatorId: string | null) => call('POST', 'api/default-operator', { operatorId }),
 };
 
 // "CODE: message" for a refusal, else the error's message.

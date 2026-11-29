@@ -29,8 +29,8 @@ export function transportFactory({ identity, store, pollMs, tcpSyncMs, now, sche
 }
 
 // Builds one install; the caller listens. `pollMs`, `tcpSyncMs`, `schedule` (the notifier's timers, the engine's
-// outbox retry, the network endpoint's timers), `now` (their clock) and `fileMaxBytes` (the cap on a sent file)
-// override the defaults (tests).
+// outbox retry, the network endpoint's timers), `now` (the notifier's and the endpoint's clock) and `fileMaxBytes` (the cap on a
+// sent file) override the defaults (tests).
 // Resolves {server, engine, notifier, mcp, identity, close}.
 export async function wire({ dataDir, distDir, env = process.env, pollMs, tcpSyncMs, now, schedule, fileMaxBytes, log = console }) {
   const store = createStore(dataDir, { log });
@@ -39,7 +39,7 @@ export async function wire({ dataDir, distDir, env = process.env, pollMs, tcpSyn
   const engine = createEngine({ store, identity, log, ...(schedule ? { schedule } : {}), ...(fileMaxBytes ? { fileMaxBytes } : {}), makeTransport: transportFactory({ identity, store, pollMs, tcpSyncMs, now, schedule, log }) });
   await engine.boot();
   const cc = createCc({ env, log });
-  const notifier = createNotifier({ engine, cc, store, log, ...(schedule ? { schedule } : {}) });
+  const notifier = createNotifier({ engine, cc, store, log, ...(schedule ? { schedule } : {}), ...(now ? { now } : {}) });
   await notifier.start();
   const mcp = createMcp({ engine });
   const server = createApp({ engine, notifier, cc, mcp, distDir, log });
