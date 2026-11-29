@@ -24,6 +24,8 @@ const CLIS = [
 const LISTENING = /^code-inbox hub listening on (\S+):(\d+)$/;
 
 // Spawns the CLI; `line` resolves its first stdout line, `done` its exit.
+const CLI_BATCH = 8;
+
 function start(cli, argv) {
   const child = spawn(cli.cmd, [...cli.args, ...argv], { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
@@ -50,15 +52,23 @@ for (const cli of CLIS) {
     // Invariant: the command line accepts exactly the vectors' flags (strict, no abbreviations, the last repeat
     // wins), refuses everything else with exit 2 and usage on stderr, prints help only on stdout with exit 0, and
     // listens (one line, nothing on stderr) for every accepted combination, and stops on SIGTERM with exit 0.
-    await t.test('reproduces the cli vectors', { skip: cli.skip, timeout: 60_000 }, async () => {
-      const results = await Promise.all(VECTORS.map(async (c) => {
-        const run = start(cli, c.argv);
-        if (c.outcome === 'listen') {
-          await run.line;
-          run.child.kill('SIGTERM');
-        }
-        return [c, await run.done];
-      }));
+    await t.test('reproduces the cli vectors', { skip: cli.skip, timeout: 60_000 }, async (st) => {
+      // Every child is killed when the subtest ends, so one that never reports (a timeout) is not left listening.
+      const runs = [];
+      st.after(() => { for (const r of runs) r.child.kill('SIGKILL'); });
+      const results = [];
+      // A few at a time: dozens of interpreters starting at once only slow each other down.
+      for (let i = 0; i < VECTORS.length; i += CLI_BATCH) {
+        results.push(...await Promise.all(VECTORS.slice(i, i + CLI_BATCH).map(async (c) => {
+          const run = start(cli, c.argv);
+          runs.push(run);
+          if (c.outcome === 'listen') {
+            await run.line;
+            run.child.kill('SIGTERM');
+          }
+          return [c, await run.done];
+        })));
+      }
       for (const [c, r] of results) {
         const label = JSON.stringify(c.argv);
         if (c.outcome === 'usage') {

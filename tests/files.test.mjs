@@ -475,7 +475,10 @@ test('a fetch streams: memory stays flat however large the file', { timeout: 120
       }
     },
   };
-  const s = await store([c], { t });
+  // About N MiB of bytes land in this data dir: it goes with the test.
+  const dataDir = tmpDir();
+  t0.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const s = await store([c], { t, dataDir });
   const base = used();
   await s.fetch(c.id);
   await s.files.settle();
