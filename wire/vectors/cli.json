@@ -1,0 +1,287 @@
+{
+ "description": "Command-line vectors shared by the hub CLIs, run as real processes. usage: a message and the usage text on stderr, nothing on stdout, exit 2. help: the usage text on stdout, exit 0. listen: starts listening and prints one `code-inbox hub listening on HOST:PORT` line (every case uses port 0, so it needs no free port; a repeated flag's last value wins). A process that listens is stopped with SIGTERM.",
+ "cli": [
+  {
+   "argv": [
+    "--port",
+    "--host"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--bogus"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--ho",
+    "x"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--por",
+    "1"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "x"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--",
+    "x"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--help=1"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "-p",
+    "1"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "-h"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "70000"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "65536"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    ""
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port=-1"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "1.5"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "1e3"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "0x10"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    " 1"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "000000"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "123456"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "abc"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--host",
+    ""
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--host",
+    "not a host"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--host"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--host",
+    "a_b"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--help",
+    "--bogus"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "0",
+    "extra"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--port",
+    "99999",
+    "--port",
+    "0"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--host",
+    "not a host",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "0"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--port",
+    "0",
+    "--port",
+    "99999"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--help"
+   ],
+   "outcome": "help"
+  },
+  {
+   "argv": [
+    "--help",
+    "--port",
+    "70000"
+   ],
+   "outcome": "help"
+  },
+  {
+   "argv": [
+    "--help",
+    "--host",
+    ""
+   ],
+   "outcome": "help"
+  },
+  {
+   "argv": [
+    "--port",
+    "0"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "0"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--host=127.0.0.1",
+    "--port=0"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--port=0",
+    "--host",
+    "localhost"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--port",
+    "00000"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--port",
+    "0",
+    "--help"
+   ],
+   "outcome": "help"
+  }
+ ]
+}

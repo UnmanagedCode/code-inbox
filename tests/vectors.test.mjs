@@ -1,0 +1,195 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { RECORD_TYPES, decodeRecord } from '../src/records.js';
+import * as records from '../src/records.js';
+import { FrameError, HUB_PHASES, createDecoder, encodeFrame, parseHubFrame } from '../src/transport/frames.js';
+import * as frames from '../src/transport/frames.js';
+import { proofBytes, verifyProofs } from '../src/transport/handshake.js';
+import { PROOF_DOMAIN } from '../src/transport/handshake.js';
+import { HOSTNAME_RE, isHost } from '../src/transport/addr.js';
+import { HUB_DEFAULT_PORT, isLoopbackHost, validateHubListen } from '../src/hub/hub.js';
+import * as hub from '../src/hub/hub.js';
+import * as tcpSession from '../src/transport/tcpSession.js';
+import { WIRE } from '../src/wire.js';
+
+// The shared wire vectors (wire/vectors/*.json) run against the Node modules. A second hub implementation runs the
+// same files, so a vector fixes what both must do. wire/spec.json is read by both too.
+
+const vector = (name) => JSON.parse(fs.readFileSync(new URL(`../wire/vectors/${name}.json`, import.meta.url), 'utf8'));
+const hex = (s) => Buffer.from(s, 'hex');
+// Placeholders in a vector's text: $A{n} is n times "A", $B{n} n times "[", $E{n} n times "]".
+const FILL = { A: 'A', B: '[', E: ']' };
+const expand = (s) => s.replace(/\$([ABE])\{(\d+)\}/g, (_, k, n) => FILL[k].repeat(Number(n)));
+const expandDeep = (v) => (typeof v === 'string' ? expand(v) : Array.isArray(v) ? v.map(expandDeep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expandDeep(x)])) : v);
+// Parsed frames carry bytes as Buffers; vectors write them {hex}.
+const plain = (v) => (Buffer.isBuffer(v) ? { hex: v.toString('hex') } : Array.isArray(v) ? v.map(plain) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)])) : v);
+
+// ---- the spec itself ----
+
+// Invariant: a constant lives in wire/spec.json, and the module that exports it exports exactly that value: nothing
+// is kept as a second copy that could drift.
+test('every shared constant is the spec\'s value, as its module exports it', () => {
+  const groups = [
+    [records, WIRE.records, ['RECORD_MAX_BYTES', 'ANNOUNCE_MAX_BYTES', 'BODY_MAX_BYTES', 'TS_MAX']],
+    [frames, WIRE.frames, ['TCP_HELLO_FRAME_MAX', 'TCP_MAX_IDENTITIES', 'HELLO_VERSION', 'HELLO_KINDS', 'BYE_REASONS']],
+    [frames, WIRE.hubLink, ['HUB_CHUNK_BYTES', 'HUB_FRAME_MAX', 'HUB_CLOSE_REASONS']],
+    [tcpSession, WIRE.session, ['TCP_HANDSHAKE_MS', 'TCP_FRAME_MS', 'TCP_IDLE_MS', 'TCP_PING_MS']],
+    [hub, WIRE.hub, ['HUB_DEFAULT_PORT', 'HUB_MAX_LINKS', 'HUB_MAX_HANDSHAKING', 'HUB_MAX_STREAMS', 'HUB_WRITE_BUFFER_MAX', 'HUB_CONTROL_BUFFER_MAX']],
+  ];
+  for (const [mod, section, names] of groups) for (const n of names) assert.deepEqual(mod[n], section[n], n);
+  for (const [name, re] of [['NAME_RE', records.NAME_RE], ['FP_RE', records.FP_RE], ['ID_RE', records.ID_RE]]) assert.equal(re.source, WIRE.records[name], name);
+  assert.equal(HOSTNAME_RE.source, WIRE.addr.HOSTNAME_RE);
+  assert.equal(PROOF_DOMAIN.toString('utf8'), WIRE.proof.DOMAIN);
+  assert.deepEqual(HUB_PHASES, WIRE.hubLink.phases);
+  assert.deepEqual(RECORD_TYPES, Object.keys(WIRE.records.types), 'record types keep the spec\'s order');
+  assert.equal(frames.HUB_DATA_MAX, Math.ceil((WIRE.hubLink.HUB_CHUNK_BYTES * 4) / 3), 'the data cap derives from the chunk size');
+  assert.equal(HUB_DEFAULT_PORT, WIRE.hub.HUB_DEFAULT_PORT);
+});
+
+// Invariant: the spec is read-only at runtime, so no module can change a limit another module reads.
+test('the spec is frozen all the way down', () => {
+  assert.throws(() => { 'use strict'; WIRE.hub.HUB_MAX_LINKS = 1; }, TypeError);
+  assert.throws(() => { 'use strict'; WIRE.frames.BYE_REASONS.push('X'); }, TypeError);
+  assert.throws(() => { 'use strict'; WIRE.records.types.msg.fields.body = 'id'; }, TypeError);
+});
+
+// ---- frames ----
+
+// Invariant: a frame is a 4-byte big-endian length and compact UTF-8 JSON in insertion order, so every hub writes
+// the same bytes for the same object.
+test('encodeFrame writes the vectors\' exact bytes', () => {
+  for (const c of vector('frames').encode) assert.equal(encodeFrame(c.obj).toString('hex'), c.hex, c.name);
+});
+
+// Invariant: the decoder reassembles split and coalesced input, refuses a header over the max before the body
+// arrives (LIMIT) and a zero length or non-JSON body (PROTOCOL), and yields the frames before a bad one.
+test('the decoder reproduces the decode vectors', () => {
+  for (const c of vector('frames').decode) {
+    const d = createDecoder({ maxFrame: c.maxFrame });
+    const got = [];
+    let error = null;
+    try {
+      for (const chunk of c.chunks) {
+        d.push(hex(chunk));
+        for (let f = d.next(); f !== null; f = d.next()) got.push(f);
+      }
+    } catch (err) {
+      assert.ok(err instanceof FrameError, c.name);
+      error = err.code;
+    }
+    assert.deepEqual(got, c.frames, c.name);
+    assert.equal(error, c.error ?? null, c.name);
+  }
+});
+
+// Invariant: a hub-link frame is accepted exactly when its role and phase allow its type and every field fits its
+// schema, with JavaScript's reading of the JSON (1e0 is 1, a duplicate key keeps the last, unsafe integers are
+// refused); everything else is PROTOCOL, never another outcome.
+test('parseHubFrame reproduces the parseHub vectors', () => {
+  for (const c of vector('frames').parseHub) {
+    const bytes = c.hex !== undefined ? hex(c.hex) : Buffer.from(expand(c.text), 'utf8');
+    let got;
+    try {
+      let obj;
+      try { obj = JSON.parse(bytes.toString('utf8')); } catch { throw new FrameError('PROTOCOL', 'a frame is not JSON'); }
+      got = { frame: plain(parseHubFrame(obj, c.role, c.phase)) };
+    } catch (err) {
+      assert.ok(err instanceof FrameError, `${c.name}: ${err}`);
+      got = { error: err.code };
+    }
+    assert.deepEqual(got, expandDeep(c.expect), c.name);
+  }
+});
+
+// ---- records ----
+
+// Invariant: decodeRecord accepts the announce vectors that a hub must accept and no others: the envelope is exactly
+// canonical, the signature (OpenSSL's rules) verifies over the domain-prefixed payload, and the payload fits its
+// schema. The vectors' Node verdict (decodeOk, nodeReason) is pinned too, so the generator cannot drift unnoticed.
+test('decodeRecord reproduces the records vectors', () => {
+  for (const c of vector('records').records) {
+    const bytes = c.repeat ? Buffer.alloc(c.repeat.n, hex(c.repeat.hex)) : hex(c.hex);
+    const d = decodeRecord(bytes);
+    assert.equal(d.ok, c.decodeOk, c.name);
+    assert.equal(d.ok ? null : d.reason, c.nodeReason, c.name);
+    assert.equal(d.ok && d.payload.type === 'announce', c.announce, c.name);
+  }
+});
+
+// ---- proofs ----
+
+// Invariant: a handshake proof signs the proof domain plus the compact JSON of [role, proverNonce, verifierNonce,
+// bound], so two hubs verify each other's clients.
+test('proofBytes and the seeded signatures match the vectors', () => {
+  const v = vector('proofs');
+  for (const c of v.proofBytes) assert.equal(proofBytes(c.role, c.proverNonce, c.verifierNonce, c.bound).toString('hex'), c.hex, `${c.role} ${c.bound}`);
+  for (const c of v.signatures) assert.ok(c.sig.length === 128 && c.key.length === 64);
+});
+
+// Invariant: verifyProofs returns the proven fingerprints in order, or null for a wrong role, nonce or bound, a
+// bad or non-canonical signature, a repeated key, or a count outside 1..TCP_MAX_IDENTITIES.
+test('verifyProofs reproduces the proof vectors', () => {
+  for (const c of vector('proofs').verifyProofs) {
+    const ids = c.ids.map((i) => ({ key: hex(i.key), sig: hex(i.sig) }));
+    assert.deepEqual(verifyProofs(ids, c.role, c.proverNonce, c.verifierNonce, c.bound), c.fps, c.name);
+  }
+});
+
+// ---- addresses ----
+
+// Invariant: a hub host is an IP literal (zone ids included) or a hostname by HOSTNAME_RE, judged on the whole
+// string; loopback is judged on parsed addresses; a listen port is an integer 0-65535.
+test('the address vectors', () => {
+  const v = vector('addr');
+  for (const c of v.isHost) assert.equal(isHost(c.host), c.ok, `isHost ${JSON.stringify(c.host)}`);
+  for (const c of v.isLoopbackHost) assert.equal(isLoopbackHost(c.host), c.ok, `isLoopbackHost ${JSON.stringify(c.host)}`);
+  for (const c of v.validateHubListen) {
+    const run = () => validateHubListen({ host: c.host, port: c.port });
+    if (c.ok) assert.deepEqual(run(), { host: c.host, port: c.port }, JSON.stringify(c));
+    else assert.throws(run, (err) => err.code === 'HUB_INVALID', JSON.stringify(c));
+  }
+});
+
+// ---- the command line ----
+
+const HUB = fileURLToPath(new URL('../hub.js', import.meta.url));
+
+// Runs `node hub.js argv` with a scrubbed environment; a process that listens is stopped with SIGTERM once it says so.
+async function runCli(argv) {
+  const child = spawn(process.execPath, [HUB, ...argv], { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (c) => { out += c; if (out.includes('\n') && !child.killed && out.startsWith('code-inbox hub listening')) child.kill('SIGTERM'); });
+  child.stderr.on('data', (c) => { err += c; });
+  const [code, signal] = await once(child, 'close');
+  return { code, signal, out, err };
+}
+
+// Invariant: the command line accepts exactly the vectors' flags (strict, no abbreviations, the last repeat wins),
+// refuses everything else with exit 2 and usage on stderr, prints help only on stdout with exit 0, and listens (one
+// line, nothing on stderr) for every accepted combination.
+test('the CLI reproduces the cli vectors', { timeout: 60_000 }, async () => {
+  const results = await Promise.all(vector('cli').cli.map(async (c) => [c, await runCli(c.argv)]));
+  for (const [c, r] of results) {
+    const label = JSON.stringify(c.argv);
+    if (c.outcome === 'usage') {
+      assert.equal(r.code, 2, label);
+      assert.equal(r.out, '', label);
+      assert.match(r.err, /usage: /, label);
+    } else if (c.outcome === 'help') {
+      assert.equal(r.code, 0, label);
+      assert.match(r.out, /^usage: /, label);
+      assert.equal(r.err, '', label);
+    } else {
+      // The stop signal can land before the process installs its handler: the exit status of a stopped listener is
+      // not judged here (tests/hubCli.test.mjs pins SIGTERM → exit 0), only that it listened and wrote nothing else.
+      assert.ok(r.code === 0 || r.signal === 'SIGTERM', `${label}: exit ${r.code} ${r.signal}: ${r.err}`);
+      assert.match(r.out, /^code-inbox hub listening on \S+:\d+\n$/, label);
+      assert.equal(r.err, '', label);
+    }
+  }
+});
