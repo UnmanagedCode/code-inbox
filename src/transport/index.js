@@ -26,9 +26,10 @@ import { FP_RE, ID_RE } from '../records.js';
  * @property {() => Promise<void>} sync                    pull now / ask online peers to catch up
  * @property {() => Promise<void>} stop
  * @property {(offers: Offer[]) => void} setOffers        the full set of this install's own held files to make
- *                                                         fetchable. Declarative like setInterest, and called under
- *                                                         the engine lock, so it only stores and schedules. An offer
- *                                                         that leaves the set is withdrawn
+ *                                                         fetchable. Declarative like setInterest; called
+ *                                                         synchronously by the engine's file store (sometimes under
+ *                                                         the engine lock), so it only stores and schedules. An
+ *                                                         offer that leaves the set is withdrawn
  * @property {(req: FileRequest) => AsyncIterable<Uint8Array>} fetchFile   the bytes of `req.sha256` from `req.from`
  *                                                         (the message's signer, the only source) from `req.offset`,
  *                                                         in order. Pulling the next chunk means the previous one is

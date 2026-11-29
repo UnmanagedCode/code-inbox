@@ -110,7 +110,7 @@ export function createFiles({ dataDir, self, fileMessages, maxBytes = FILE_MAX_B
     const busy = new Set([...active.values()].map((a) => a.signer));
     for (const [msgId, w] of wanted) {
       if (active.size >= FILE_FETCHES_MAX) return;
-      if (w.state !== 'queued') continue;
+      if (w.state !== 'queued' || !w.ready) continue;
       const m = cited.get(msgId);
       if (!m || busy.has(m.signer)) continue;
       busy.add(m.signer);
@@ -131,10 +131,10 @@ export function createFiles({ dataDir, self, fileMessages, maxBytes = FILE_MAX_B
     w.state = 'fetching';
     w.error = null;
     const t = transport;
-    let abort;
-    const aborted = new Promise((resolve) => { abort = () => resolve(ABORT); });
-    const ctl = { signer: m.signer, aborted: false, abort: () => { ctl.aborted = true; abort(); } };
-    ctl.done = transfer(msgId, m, w, t, ctl, aborted)
+    // `wake` settles the pull in progress (a fresh promise per pull: one promise kept pending for the whole fetch
+    // would keep every chunk it ever raced against reachable).
+    const ctl = { signer: m.signer, aborted: false, wake: null, abort: () => { ctl.aborted = true; ctl.wake?.(ABORT); } };
+    ctl.done = transfer(msgId, m, w, t, ctl)
       .catch((err) => log.warn(`code-inbox: fetching ${msgId} failed: ${err.message}`))
       .finally(() => { if (active.get(msgId) === ctl) active.delete(msgId); pump(); });
     active.set(msgId, ctl);
@@ -144,7 +144,7 @@ export function createFiles({ dataDir, self, fileMessages, maxBytes = FILE_MAX_B
   // into the store. A sha256 mismatch deletes the partial (failed, FILE_MISMATCH, no automatic retry); FILE_WAITING
   // waits for the sender (peerOnline or the retry timer); FILE_ABSENT is unavailable until fetched again; any other
   // error fails with its code and keeps the partial.
-  async function transfer(msgId, m, w, t, ctl, aborted) {
+  async function transfer(msgId, m, w, t, ctl) {
     const { sha256, size } = m.file;
     const part = partialPath(msgId);
     let out = null;
@@ -174,7 +174,10 @@ export function createFiles({ dataDir, self, fileMessages, maxBytes = FILE_MAX_B
       for (;;) {
         const next = it.next();
         next.catch(() => {});
-        const r = await Promise.race([next, aborted]);
+        const stop = new Promise((resolve) => { ctl.wake = resolve; });
+        if (ctl.aborted) return;
+        const r = await Promise.race([next, stop]);
+        ctl.wake = null;
         if (r === ABORT) return;
         if (r.done) break;
         const chunk = Buffer.from(r.value.buffer, r.value.byteOffset, r.value.byteLength);
@@ -269,7 +272,7 @@ export function createFiles({ dataDir, self, fileMessages, maxBytes = FILE_MAX_B
       for (const name of await fs.readdir(partialDir)) {
         if (!ID_RE.test(name)) { unlinkQuiet(partialPath(name)); continue; }
         const st = await fs.stat(partialPath(name));
-        wanted.set(name, { state: 'queued', have: st.size, error: null });
+        wanted.set(name, { state: 'queued', have: st.size, error: null, ready: true });
       }
       await reconcile();
     },
@@ -305,20 +308,34 @@ export function createFiles({ dataDir, self, fileMessages, maxBytes = FILE_MAX_B
     // Requests the file of message `m` (a cited entry, not this install's own): an empty partial marks it wanted, and
     // the fetch is queued. A request that failed or was unavailable is queued again; one queued, running or waiting
     // (retried on peerOnline and by the timer), or a file already held, is left as it is.
+    // The request is registered before anything is awaited, so a call meanwhile only reports and a delete (or
+    // retention) meanwhile cancels it: once its partial exists, a request no longer registered takes it back.
     async fetch(m) {
       if (held.has(m.file.sha256) || m.signer === self) return;
       const w = wanted.get(m.id);
       if (w && ['queued', 'fetching', 'waiting'].includes(w.state)) return;
-      await fs.writeFile(partialPath(m.id), '', { flag: 'a', mode: 0o600 });
-      if (!citedBy().has(m.id)) { unlinkQuiet(partialPath(m.id)); return; }
-      const have = (await fs.stat(partialPath(m.id))).size;
-      wanted.set(m.id, { state: 'queued', have, error: null });
+      const entry = { state: 'queued', have: w?.have ?? 0, error: null, ready: false };
+      wanted.set(m.id, entry);
+      try {
+        await fs.writeFile(partialPath(m.id), '', { flag: 'a', mode: 0o600 });
+      } catch (err) {
+        if (wanted.get(m.id) === entry) wanted.delete(m.id);
+        throw err;
+      }
+      // Synchronous from here: no delete can come between the check and the registration taking effect.
+      if (wanted.get(m.id) !== entry || !citedBy().has(m.id)) {
+        if (wanted.get(m.id) === entry) wanted.delete(m.id);
+        if (!wanted.has(m.id)) unlinkQuiet(partialPath(m.id));
+        return;
+      }
+      entry.have = fsSync.statSync(partialPath(m.id)).size;
+      entry.ready = true;
       pump();
     },
 
     // The manual delete of message `m`'s file: its fetch stops, its partial goes, and its blob goes if held (every
     // message citing the same sha256 shares it). This install's own file is withdrawn from the transport too. Nothing
-    // is remembered: it can be fetched again.
+    // is remembered: a receiver can fetch its copy again (an own file is never fetched).
     remove(m) {
       abortFetch(m.id);
       wanted.delete(m.id);

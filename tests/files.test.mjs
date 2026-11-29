@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { Readable } from 'node:stream';
 import { CodedError } from '../src/errors.js';
 import { FILE_FETCHES_MAX, createFiles } from '../src/files.js';
@@ -242,14 +244,19 @@ function fakeTransport() {
       if (src === undefined || src === 'waiting') throw new CodedError('FILE_WAITING', 'not reachable');
       if (src === 'absent') throw new CodedError('FILE_ABSENT', 'not offered');
       if (src.gated) await gate(req.msg).promise;
-      for (let pos = req.offset; pos < src.bytes.length; pos += 1000) yield src.bytes.subarray(pos, Math.min(src.bytes.length, pos + 1000));
+      for (let pos = req.offset; pos < src.bytes.length; pos += 1000) {
+        // `gateAt`: the source stalls once it has sent that many bytes, until released.
+        if (src.gateAt !== undefined && pos >= src.gateAt) await gate(req.msg).promise;
+        yield src.bytes.subarray(pos, Math.min(src.bytes.length, pos + 1000));
+      }
     },
   };
 }
 
-// A file store over `cites` (mutable: [{id, signer, bytes}]) with its own data dir, a fake clock and a fake transport.
+// A file store over `cites` (mutable: [{id, signer, bytes}], or {id, signer, size, sha256} for a manifest stated
+// outright) with its own data dir, a fake clock and a fake transport.
 async function store(cites, { dataDir = tmpDir(), clock = fakeClock(), t = fakeTransport() } = {}) {
-  const fileMessages = () => cites.map((c) => ({ id: c.id, route: ROUTE, signer: c.signer, file: { name: 'f', size: c.bytes.length, sha256: sha(c.bytes) } }));
+  const fileMessages = () => cites.map((c) => ({ id: c.id, route: ROUTE, signer: c.signer, file: { name: 'f', size: c.size ?? c.bytes.length, sha256: c.sha256 ?? sha(c.bytes) } }));
   const files = createFiles({ dataDir, self: SELF, fileMessages, schedule: clock.schedule, retryMs: 1000, log: silentLog });
   await files.boot();
   files.attach(t);
@@ -444,4 +451,98 @@ test('a held file goes when its message is invalidated, the inbox still read', a
   assert.ok(m2.engine.listInboxes().some((b) => b.id === id), 'm2 still reads the inbox');
   assert.ok(!m2.engine.messages(id).some((m) => m.id === sent.id), 'the message is invalid');
   assert.deepEqual(blobs(m2.dataDir), []);
+});
+
+// Invariant: a fetch streams: what it holds in memory is bounded by a chunk or two, never by the file's size.
+test('a fetch streams: memory stays flat however large the file', { timeout: 120_000 }, async (t0) => {
+  v8.setFlagsFromString('--expose-gc');
+  const gc = vm.runInNewContext('gc');
+  const CHUNK = 1024 * 1024;
+  const N = 160;
+  const chunkOf = (i) => Buffer.alloc(CHUNK, i & 0xff);
+  const h = crypto.createHash('sha256');
+  for (let i = 0; i < N; i += 1) h.update(chunkOf(i));
+  const c = { id: msgId(1), signer: A, size: N * CHUNK, sha256: h.digest('hex') };
+  const used = () => { gc(); return process.memoryUsage().external; };
+  let peak = 0;
+  const t = {
+    setOffers() {},
+    publishing: () => ({}),
+    async *fetchFile({ offset }) {
+      for (let i = offset / CHUNK; i < N; i += 1) {
+        if (i % 8 === 0) peak = Math.max(peak, used());
+        yield chunkOf(i); // a fresh buffer each time, as a real transport's
+      }
+    },
+  };
+  const s = await store([c], { t });
+  const base = used();
+  await s.fetch(c.id);
+  await s.files.settle();
+  peak = Math.max(peak, used());
+  assert.equal(s.status(c.id).state, 'held');
+  t0.diagnostic(`external memory grew by ${((peak - base) / CHUNK).toFixed(1)} MiB fetching a ${N} MiB file`);
+  assert.ok(peak - base < 48 * CHUNK, `memory grew by ${Math.round((peak - base) / CHUNK)} MiB fetching a ${N} MiB file`);
+  await s.files.stop();
+});
+
+// Invariant: a delete issued while a fetch request is still being set up cancels it: no error, no partial, no
+// fetch, and the file shows none.
+test('a delete during a fetch request cancels it cleanly', async () => {
+  const c = { id: msgId(1), signer: A, bytes: bytes(3000) };
+  const s = await store([c]);
+  s.t.sources.set(c.id, { bytes: c.bytes });
+  const pending = s.fetch(c.id);
+  s.files.remove(s.entry(c.id));
+  await pending;
+  await s.files.settle();
+  assert.deepEqual([s.status(c.id).state, partials(s.dataDir), blobs(s.dataDir), s.t.calls.length], ['none', [], [], 0]);
+  await s.files.stop();
+});
+
+// Invariant: a message has one fetch request however often it is asked for at once: one transport fetch, and its
+// outcome is what the status shows.
+test('fetches asked for at once register one request', async () => {
+  const c = { id: msgId(1), signer: A, bytes: bytes(3000) };
+  const s = await store([c]);
+  s.t.sources.set(c.id, { bytes: bytes(3000, 5) }); // the wrong bytes: the one fetch must end failed
+  await Promise.all([s.fetch(c.id), s.fetch(c.id), s.fetch(c.id)]);
+  await s.files.settle();
+  assert.equal(s.t.calls.length, 1);
+  assert.deepEqual([s.status(c.id).state, s.status(c.id).error], ['failed', 'FILE_MISMATCH']);
+  await s.files.stop();
+});
+
+// Invariant: a source that sends a byte past the manifest's size is a mismatch: the fetch fails FILE_MISMATCH and
+// its partial is dropped.
+test('a byte past the manifest size fails FILE_MISMATCH and drops the partial', async () => {
+  const c = { id: msgId(1), signer: A, bytes: bytes(2500) };
+  const s = await store([c]);
+  s.t.sources.set(c.id, { bytes: Buffer.concat([c.bytes, Buffer.from('x')]) });
+  await s.fetch(c.id);
+  await s.files.settle();
+  assert.deepEqual([s.status(c.id).state, s.status(c.id).error, partials(s.dataDir), blobs(s.dataDir)], ['failed', 'FILE_MISMATCH', [], []]);
+  await s.files.stop();
+});
+
+// Invariant: a transport change stops a running fetch without losing what it has: it goes back to queued and, on the
+// next transport, resumes from the bytes it kept.
+test('a transport change stops a running fetch, which resumes by offset on the next one', async () => {
+  const c = { id: msgId(1), signer: A, bytes: bytes(10_000) };
+  const s = await store([c]);
+  s.t.sources.set(c.id, { bytes: c.bytes, gateAt: 4000 });
+  await s.fetch(c.id);
+  await waitFor(() => s.status(c.id).have === 4000, 'the first 4000 bytes');
+  s.files.detach();
+  await waitFor(() => s.status(c.id).state === 'queued', 'the fetch to stop');
+  assert.equal(fs.statSync(path.join(s.dataDir, 'files', 'partial', c.id)).size, 4000);
+  const next = fakeTransport();
+  next.sources.set(c.id, { bytes: c.bytes });
+  s.files.attach(next);
+  await s.files.settle();
+  assert.deepEqual(next.calls.map((r) => r.offset), [4000]);
+  assert.equal(s.status(c.id).state, 'held');
+  assert.ok(fs.readFileSync(path.join(s.dataDir, 'files', 'blobs', sha(c.bytes))).equals(c.bytes));
+  s.t.release(c.id);
+  await s.files.stop();
 });
