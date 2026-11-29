@@ -1,4 +1,5 @@
 import { FrameError, HELLO_VERSION, TCP_FRAME_MAX, TCP_HELLO_FRAME_MAX, createDecoder, encodeFrame, parseFrame } from './frames.js';
+import { WIRE } from '../wire.js';
 import { boundFps, dialBound, makeProofs, newHandshakeNonce, verifyProofs } from './handshake.js';
 
 // One TCP connection: the handshake state machine, phase limits, timeouts, request/response correlation and a
@@ -6,10 +7,11 @@ import { boundFps, dialBound, makeProofs, newHandshakeNonce, verifyProofs } from
 // `write` never waits on inbound processing, so a send made under the engine lock cannot deadlock against a
 // `sink.record` waiting for that lock.
 
-export const TCP_HANDSHAKE_MS = 10_000; // the whole handshake
-export const TCP_FRAME_MS = 30_000; // one post-ready frame, from its first byte
-export const TCP_IDLE_MS = 90_000; // nothing received → close
-export const TCP_PING_MS = 30_000;
+// The first four are wire/spec.json's (`WIRE.session`): a hub holds its links to the same deadlines.
+export const TCP_HANDSHAKE_MS = WIRE.session.TCP_HANDSHAKE_MS; // the whole handshake
+export const TCP_FRAME_MS = WIRE.session.TCP_FRAME_MS; // one post-ready frame, from its first byte
+export const TCP_IDLE_MS = WIRE.session.TCP_IDLE_MS; // nothing received → close
+export const TCP_PING_MS = WIRE.session.TCP_PING_MS;
 export const TCP_REQUEST_MS = 15_000;
 export const TCP_INBOUND_QUEUE = 64; // frames queued before the socket is paused
 export const TCP_WRITE_BUFFER_MAX = 4 * 1024 * 1024; // unflushed bytes before the socket is destroyed

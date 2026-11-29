@@ -5,6 +5,7 @@ import { isHost } from '../transport/addr.js';
 import { FrameError, encodeFrame } from '../transport/frames.js';
 import { createHubConn } from '../transport/hubConn.js';
 import { SESSION_LIMITS } from '../transport/tcpSession.js';
+import { WIRE } from '../wire.js';
 
 // The hub (docs/hub.md): a standalone router every install can connect out to. Clients prove their fingerprints on
 // their link (`register`); a stream opened to a fingerprint reaches only the link that proved it, and its bytes pass
@@ -12,12 +13,13 @@ import { SESSION_LIMITS } from '../transport/tcpSession.js';
 // every link told who else is registered (the roster: `peer` and `gone`). It stores nothing on disk, holds no key and
 // is never trusted for authenticity: endpoints run their own handshake inside each stream.
 
-export const HUB_DEFAULT_PORT = 47822;
-export const HUB_MAX_LINKS = 1024;
-export const HUB_MAX_HANDSHAKING = 64;
-export const HUB_MAX_STREAMS = 64; // per link, opened or received
-export const HUB_WRITE_BUFFER_MAX = 4 * 1024 * 1024; // per stream end: unflushed bytes the hub holds toward it
-export const HUB_CONTROL_BUFFER_MAX = 64 * 1024; // per link: what its total may hold beyond the stream-data cap
+// The hub's limits are wire/spec.json's (`WIRE.hub`), shared with every hub implementation.
+export const HUB_DEFAULT_PORT = WIRE.hub.HUB_DEFAULT_PORT;
+export const HUB_MAX_LINKS = WIRE.hub.HUB_MAX_LINKS;
+export const HUB_MAX_HANDSHAKING = WIRE.hub.HUB_MAX_HANDSHAKING;
+export const HUB_MAX_STREAMS = WIRE.hub.HUB_MAX_STREAMS; // per link, opened or received
+export const HUB_WRITE_BUFFER_MAX = WIRE.hub.HUB_WRITE_BUFFER_MAX; // per stream end: unflushed bytes the hub holds toward it
+export const HUB_CONTROL_BUFFER_MAX = WIRE.hub.HUB_CONTROL_BUFFER_MAX; // per link: what its total may hold beyond the stream-data cap
 
 export const HUB_LIMITS = {
   handshakeMs: SESSION_LIMITS.handshakeMs,

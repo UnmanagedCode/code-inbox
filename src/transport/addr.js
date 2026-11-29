@@ -1,12 +1,13 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { WIRE } from '../wire.js';
 
 // Host and `host:port` address rules shared by the network endpoint and the hub. Pure, apart from `lookupAll` (DNS).
 
 export const TCP_LOOKUP_MS = 5000; // a host's DNS lookup when network settings are checked
 export const ADDRESS_MAX_CHARS = 256; // one configured connection address
 
-export const HOSTNAME_RE = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+export const HOSTNAME_RE = new RegExp(WIRE.addr.HOSTNAME_RE); // wire/spec.json's: a hub judges hosts by the same rule
 export const isHost = (h) => typeof h === 'string' && (net.isIP(h) !== 0 || HOSTNAME_RE.test(h));
 
 // The unspecified addresses, compared as parsed addresses: `::0`, `0:0:0:0:0:0:0:0` and `::ffff:0.0.0.0` are `::`

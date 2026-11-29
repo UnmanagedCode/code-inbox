@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
 import { fingerprint, verifySignature } from '../identity.js';
+import { WIRE } from '../wire.js';
 import { TCP_MAX_IDENTITIES } from './frames.js';
 
 // The TCP handshake proofs (docs/protocol.md → Handshake). Pure. The domain differs from the record domain, so a
 // proof is never a valid record signature and a record signature never a valid proof.
-export const PROOF_DOMAIN = Buffer.from('code-inbox/tcp-proof/v1\0', 'utf8');
+export const PROOF_DOMAIN = Buffer.from(WIRE.proof.DOMAIN, 'utf8');
 
 export const newHandshakeNonce = () => crypto.randomBytes(32).toString('hex');
 
