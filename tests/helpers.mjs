@@ -137,7 +137,7 @@ export function tree(dir) {
 
 // ---- a fake cc at the HTTP boundary (no live cc in any test) ----
 
-// Serves the cc routes code-inbox calls: GET /api/instances (state.instances), GET /api/plugins, POST
+// Serves the cc routes code-inbox calls: GET /api/instances (state.instances), POST
 // /mcp/tools/send_prompt, POST /api/plugins/:id/autostart, POST /api/instances (a spawn) and PUT
 // /api/sessions/:sid/title. Every request lands in `state.hits` as "<METHOD> <path>"; send_prompt bodies in
 // `state.prompts`, autostart bodies in `state.autostart`, spawn bodies in `state.spawns`, titles in `state.titles`.
@@ -145,7 +145,7 @@ export function tree(dir) {
 // {status, body}, or a promise of it (to hold the answer). Left unset, a spawn mints N1, N2, … and lists it as an
 // idle conductor row; `env` is what cc.js reads.
 export async function fakeCc({ instances = [] } = {}) {
-  const state = { instances, hits: [], prompts: [], autostart: [], spawns: [], titles: [], sendPrompt: null, spawn: null, setTitle: null, autoStart: false };
+  const state = { instances, hits: [], prompts: [], autostart: [], spawns: [], titles: [], sendPrompt: null, spawn: null, setTitle: null };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     state.hits.push(`${req.method} ${url.pathname}`);
@@ -156,7 +156,6 @@ export async function fakeCc({ instances = [] } = {}) {
       const json = () => JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
       if (req.method !== 'GET' && !/^application\/json/.test(req.headers['content-type'] ?? '')) return reply({ error: 'unsupported media type' }, 415);
       if (req.method === 'GET' && url.pathname === '/api/instances') return reply(state.instances);
-      if (req.method === 'GET' && url.pathname === '/api/plugins') return reply({ rows: [{ id: 'code-inbox', autoStart: state.autoStart, state: 'running' }], notices: [] });
       if (req.method === 'POST' && url.pathname === '/mcp/tools/send_prompt') {
         const body = json();
         state.prompts.push(body);
@@ -186,7 +185,6 @@ export async function fakeCc({ instances = [] } = {}) {
       if (req.method === 'POST' && auto) {
         const body = json();
         state.autostart.push({ id: decodeURIComponent(auto[1]), ...body });
-        state.autoStart = body.autoStart;
         return reply({ id: decodeURIComponent(auto[1]), autoStart: body.autoStart });
       }
       reply({ error: 'not found' }, 404);
@@ -198,7 +196,7 @@ export async function fakeCc({ instances = [] } = {}) {
   const base = `http://127.0.0.1:${port}`;
   return {
     state,
-    env: { CONDUCTOR_URL: base, CONDUCTOR_MCP_URL: `${base}/mcp`, CONDUCTOR_PLUGIN_ID: 'code-inbox' },
+    env: { CONDUCTOR_URL: base, CONDUCTOR_MCP_URL: `${base}/mcp` },
     close() { for (const s of sockets) s.destroy(); server.close(); },
   };
 }

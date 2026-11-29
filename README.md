@@ -32,7 +32,7 @@ Details of every flow: [docs/features.md](docs/features.md).
 3. Open **Code Inbox** in cc's navigation.
 4. Set a **name** and pick a **transport**: the absolute path of a **share directory**, or **Network**: an optional listener (a host and port; loopback by default) plus any number of **connections** (`host:port` of another install's listener or of a hub: [Run the hub](#run-the-hub)). Then press **Announce**.
    - In network mode everyone you are connected to, or who shares a hub with you, appears in the **Directory** and can be invited. A **contact card** (Contacts panel → Copy) says who you are, not where: importing one makes that identity a contact.
-5. Under **Operators**, add an operator, then set the **default operator** and/or route inboxes to it. This turns on the plugin's Auto-start in cc so the backend (and the notifier) runs from cc's boot.
+5. Under **Operators**, add an operator, then set the **default operator** and/or route inboxes to it with the select on each row of the Inboxes panel. If notifications should keep working after cc restarts, turn on Auto-start for `code-inbox` in cc's Settings → Plugins: the plugin does not change it.
 
 Repeat on every install. Then invite each other from the **Directory**.
 
@@ -148,7 +148,7 @@ node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- -
 - **A file uploaded through the page must arrive within cc's request timeout.** cc's HTTP server, which proxies the page's requests to this backend, keeps Node's default `http.Server` `requestTimeout` (300 s in Node 24); an upload still arriving then is cut off with a 408. At that bound a file of `FILE_MAX_BYTES` needs a sustained upload rate of about 3.6 MB/s from the browser to cc. Agents sending by `path` and downloads are not affected.
 - **Network mode carries no file bytes yet.** File messages arrive, but a fetch waits; on the file share files are fetched.
 - **A file costs local disk.** Each install keeps one copy per sha256 of every file it holds (its own sent files included), until no valid message in its inboxes cites it; a receiver holds a file only once it has fetched it.
-- **Notification needs the backend running** (Auto-start, turned on when an operator is configured).
+- **Notification needs the backend running.** Without Auto-start (cc's Settings → Plugins), mail that arrives while the backend is not running reaches its operator once the plugin starts; it is not lost, because the watermarks persist.
 - **Mail routed to None is never notified.** It stays unread; an inbox on (default) while the default is None is routed to None.
 - **Duplicate conductor (restore race).** For `NOTIFY_SPAWN_GRACE_MS` after the backend starts, a missing remembered conductor is waited for. If cc restores it later than that, the operator already has a second conductor.
 - **Duplicate conductor (lost spawn answer).** A spawn whose answer is lost (past `NOTIFY_SPAWN_TIMEOUT_MS`, or cc or the backend stopping mid-spawn) can leave an untitled conductor the plugin never learns of; the retry starts another.

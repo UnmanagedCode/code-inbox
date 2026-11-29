@@ -149,7 +149,7 @@ Cursors, unread counts, the notifier's per-inbox watermarks and `read_messages {
   3. `step: 'title'`: set the title to the operator's current name, then `step: 'prompt'`.
   4. `send_prompt`, regardless of the conductor's status: with `step: 'prompt'` the text is preceded by the start prompt. On delivery advance each covered inbox's watermark, set `step: null`, save once.
   5. Any failure records why in the lane's `lastError` and re-arms after `NOTIFY_RETRY_MS`; a refused or failed step is resumed on the same session.
-- **Routing edit** (`reroute`, under a per-data-dir lock): `src/operators.js` validates and returns the next routing → `engine.saveRouting` → drop the `notify.json` entry and lane of operators that no longer exist → `sweepNone` (inboxes that became None advance to the engine's max seq, dropping their owed mail) → arm operators with owed mail → for creating an operator or pointing an inbox or the default at one, `POST autostart {autoStart: true}`; the result is kept for the page.
+- **Routing edit** (`reroute`, under a per-data-dir lock): `src/operators.js` validates and returns the next routing → `engine.saveRouting` → drop the `notify.json` entry and lane of operators that no longer exist → `sweepNone` (inboxes that became None advance to the engine's max seq, dropping their owed mail) → arm operators with owed mail.
 - The scheduler and clock are injected (`schedule(fn, ms)` → cancel, `now()`); tests drive them with a fake clock.
 
 ## File-share transport
@@ -190,7 +190,7 @@ Cursors, unread counts, the notifier's per-inbox watermarks and `read_messages {
 |---|---|
 | `makeInstall(shareDir, {name, env, schedule, now, dataDir, fileMaxBytes})` | A whole install (`wire`) with its own temp data dir; the share is polled (and network mode maintained) only when a test calls `engine.sync()`. `rest(method, path, body)` calls its HTTP app as the page does |
 | `makeNetwork(names)`, `syncAll`, `connectPersonal` | Announced installs on one share; a sync round; an accepted personal inbox |
-| `fakeCc()` | An HTTP fake of `/api/instances` (GET and the spawn POST), `PUT /api/sessions/:sid/title`, `/api/plugins`, `/mcp/tools/send_prompt`, `/api/plugins/:id/autostart`, recording every hit (`state.spawns`, `state.titles`, `state.prompts`; `state.spawn`, `state.setTitle`, `state.sendPrompt` override an answer); its `env` goes to `makeInstall` |
+| `fakeCc()` | An HTTP fake of `/api/instances` (GET and the spawn POST), `PUT /api/sessions/:sid/title`, `/mcp/tools/send_prompt`, `/api/plugins/:id/autostart` (a call there is a test failure: the plugin never touches Auto-start), recording every hit (`state.spawns`, `state.titles`, `state.prompts`; `state.spawn`, `state.setTitle`, `state.sendPrompt` override an answer); its `env` goes to `makeInstall` |
 | `fakeClock()` | `schedule`/`advance`/`now` for the notifier |
 | `mcpCall(assert, mcp, tool, args, format)` | Calls a tool and asserts cc's reply contract (json validated against the manifest `outputSchema` with a port of cc's schema subset) |
 

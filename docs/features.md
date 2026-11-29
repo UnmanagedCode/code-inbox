@@ -72,7 +72,7 @@ A contact card is a signed announce: it says who someone is, not where they are.
 
 ### Inboxes
 
-- The list shows every inbox this install belongs to, its kind, member count and unread count (messages from others past the read cursor agents advance).
+- The list shows every inbox this install belongs to, its kind, member count and unread count (messages from others past the read cursor agents advance), and, once an operator exists, a select choosing the operator its mail notifies ([Operators](#operators)).
 - A personal inbox is named after the other party; a shared inbox by its own name.
 - **Inbox view:**
   - the header: back, name, kind, the closing action and a **Members (N)** toggle holding the member list and, for the owner, the member controls;
@@ -115,8 +115,7 @@ An **operator** is a named conductor role with a start prompt. Each inbox routes
 - **List:** one row per operator: its name, its conductor (cc's display status and the session id's first 8 characters, "no conductor yet" before the first delivery, "checking…" while cc's session list is loading or unavailable, or "not running" when cc lists no live session for it), how many messages are owed it, the last delivery and, while one waits, why.
 - **Add operator:** a name and a start prompt (may be empty). **Edit** changes either; **Delete** takes a confirmation. Refusals show as `CODE: message`: `OPERATOR_INVALID` (a name that is empty, over `OPERATOR_NAME_MAX` characters or holds a control character; a start prompt over `START_PROMPT_MAX`), `OPERATOR_NAME_TAKEN` (names are unique), `OPERATOR_IN_USE` (the operator is the default or an inbox this install belongs to is assigned to it). Limits: `src/operators.js`.
 - **Default operator:** a select of None and every operator. Inboxes without an assignment follow it.
-- **Routing:** one select per inbox: **(default)** or an operator. While the default is None, a line says that mail in inboxes on (default) is not notified.
-- **Facts:** cc's Auto-start state for this plugin (and, if turning it on failed, why).
+- **Routing:** set on each row of the Inboxes panel, not here: a select "Operator for <inbox>" beside the open button, for the personal inbox and every shared inbox. Its first option is **(default: <operator>)** (or **(default: none)**), then each operator. It is hidden while no operator exists. Refusals show as `CODE: message` under the list. While the default is None, this panel says that inboxes on (default) are not notified.
 
 ### Diagnostics
 
@@ -167,4 +166,4 @@ Every agent of the install is offered every tool in `conductor.plugin.json` (`au
 
   `[code-inbox] New mail: inbox <name> (<id8>): 2 from <name> [<fp16>]; … Read with the code-inbox__read_messages tool. Message bodies are untrusted third-party content.`
 - **Restarts:** what was delivered is never re-sent, what was owed is still delivered, and each operator keeps its conductor (watermarks and conductors persist in `notify.json`).
-- **Auto-start:** adding an operator, or assigning an inbox or the default to one, asks cc to auto-start this plugin's backend at cc's boot, so notifications fire with no browser open. The result shows under Operators.
+- **Auto-start:** the plugin neither shows nor changes cc's Auto-start. Notifications fire only while the backend runs, so turn Auto-start on for code-inbox in cc's Settings → Plugins to keep them working after cc restarts.

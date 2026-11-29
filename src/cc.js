@@ -36,8 +36,6 @@ export function createCc({ env = process.env, timeoutMs = CC_TIMEOUT_MS, log = c
     return { status: res.status, ok: res.ok, json };
   }
 
-  const pluginId = () => env.CONDUCTOR_PLUGIN_ID || 'code-inbox';
-
   return {
     // GET /api/instances: every session row.
     async instances() {
@@ -68,21 +66,6 @@ export function createCc({ env = process.env, timeoutMs = CC_TIMEOUT_MS, log = c
       const j = r.json && typeof r.json === 'object' ? r.json : {};
       if (r.status === 200 && j.ok !== false && !('code' in j) && !('error' in j)) return { delivered: true };
       return { delivered: false, code: j.code ?? `HTTP_${r.status}`, reason: j.reason ?? j.error ?? null };
-    },
-
-    // This plugin's row from GET /api/plugins: {autoStart, state}, or null when cc lists no such plugin.
-    async pluginStatus() {
-      const r = await ccFetch('CONDUCTOR_URL', '/api/plugins');
-      if (!r.ok || !Array.isArray(r.json?.rows)) throw new CodedError('CONDUCTOR_UNAVAILABLE', `GET /api/plugins answered ${r.status}`);
-      const row = r.json.rows.find((x) => x.id === pluginId());
-      return row ? { autoStart: row.autoStart === true, state: row.state ?? null } : null;
-    },
-
-    // POST /api/plugins/:id/autostart. Resolves {autoStart} as cc stored it; a refusal throws AUTOSTART_REFUSED.
-    async setAutoStart(autoStart) {
-      const r = await ccFetch('CONDUCTOR_URL', `/api/plugins/${encodeURIComponent(pluginId())}/autostart`, { method: 'POST', body: { autoStart } });
-      if (!r.ok) throw new CodedError('AUTOSTART_REFUSED', `cc refused auto-start (${r.status}): ${r.json?.error ?? 'no reason given'}`);
-      return { autoStart: r.json?.autoStart ?? autoStart };
     },
   };
 }

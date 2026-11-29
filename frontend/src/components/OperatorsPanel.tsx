@@ -5,7 +5,6 @@ import { when } from '../format';
 import { useAction } from '../useAction';
 import { usePoll } from '../usePoll';
 import { ConfirmButton } from './ConfirmButton';
-import { inboxLabel } from './InboxList';
 import { Panel } from './Panel';
 
 const SESSIONS_POLL_MS = 10_000;
@@ -37,22 +36,20 @@ function EditForm({ op, busy, run, done }: { op: OperatorView; busy: boolean; ru
 // Operators are named conductor roles with a start prompt; each inbox routes to one (or to the default).
 export function OperatorsPanel({ state, refresh }: { state: State; refresh: () => void }) {
   const [sessions, setSessions] = useState<Session[] | null>(null);
-  const [autoStart, setAutoStart] = useState<boolean | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [startPrompt, setStartPrompt] = useState('');
   const load = useCallback(() => {
-    api.sessions().then((r) => { setSessions(r.sessions); setAutoStart(r.autoStart); setListError(null); }, (e) => setListError(describe(e)));
+    api.sessions().then((r) => { setSessions(r.sessions); setListError(null); }, (e) => setListError(describe(e)));
   }, []);
   usePoll(load, SESSIONS_POLL_MS, []);
   const { busy, error, run } = useAction(() => { refresh(); load(); });
-  const { notify, inboxes, identity } = state;
+  const { notify } = state;
   const operatorId = (value: string) => (value === '' ? null : value);
   return (
     <Panel title="Operators">
       <dl className="facts">
-        <dt>Auto-start</dt><dd>{autoStart === null ? 'unknown' : autoStart ? 'on' : 'off'}{notify.autoStart && !notify.autoStart.ok ? ` (enabling failed: ${notify.autoStart.code}: ${notify.autoStart.error})` : ''}</dd>
         <dt>Default operator</dt>
         <dd>
           <select aria-label="Default operator" disabled={busy} value={notify.defaultOperator ?? ''} onChange={(e) => void run(() => api.setDefaultOperator(operatorId(e.target.value)))}>
@@ -90,24 +87,7 @@ export function OperatorsPanel({ state, refresh }: { state: State; refresh: () =
         <label className="stack"><span>Operator start prompt</span><textarea rows={3} value={startPrompt} onChange={(e) => setStartPrompt(e.target.value)} /></label>
         <div className="row"><button type="submit" disabled={busy || !name.trim()}>Add operator</button></div>
       </form>
-      <h3>Routing</h3>
-      {inboxes.length === 0 ? <p className="muted">No inbox yet.</p> : (
-        <ul className="list">
-          {inboxes.map((b) => {
-            const label = inboxLabel(b, identity.fp);
-            return (
-              <li key={b.id} className="row">
-                <span className="grow">{label}</span>
-                <select aria-label={`Operator for ${label}`} disabled={busy} value={notify.assignments[b.id] ?? ''} onChange={(e) => void run(() => api.assignInbox(b.id, operatorId(e.target.value)))}>
-                  <option value="">(default)</option>
-                  {notify.operators.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                </select>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {notify.defaultOperator === null && <p className="muted">Mail in inboxes on (default) is not notified.</p>}
+      {notify.defaultOperator === null && <p className="muted">Inboxes on (default) are not notified while the default operator is None.</p>}
       {error && <p role="alert" className="error">{error}</p>}
     </Panel>
   );

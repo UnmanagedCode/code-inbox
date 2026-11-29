@@ -155,23 +155,18 @@ test('assigning an inbox this install does not belong to is refused: INBOX_UNKNO
   assert.deepEqual((await s.notify()).assignments, {});
 }));
 
-// Invariant: configuring an operator or pointing the default or an inbox at one turns cc's Auto-start on; the other
-// edits (rename, delete, unassign, default None) do not.
-test('auto-start is turned on by create, assign and default-to-operator only', () => scoped(async (s) => {
-  const calls = () => s.cc.state.autostart.length;
-  const { operator, autoStart } = await s.create('alpha');
-  assert.equal(autoStart.ok, true);
-  assert.equal(calls(), 1);
+// Invariant: the plugin never touches cc's Auto-start, whatever the routing edit: no call reaches cc's autostart route.
+test('creating an operator, assigning an inbox and setting the default never call cc\'s autostart route', () => scoped(async (s) => {
+  const { operator, ...rest } = await s.create('alpha');
+  assert.deepEqual(Object.keys(rest), []);
   await s.post(`/api/inboxes/${s.P}/operator`, { operatorId: operator.id });
-  assert.equal(calls(), 2);
   await s.post('/api/default-operator', { operatorId: operator.id });
-  assert.equal(calls(), 3);
-  assert.deepEqual(s.cc.state.autostart.at(-1), { id: 'code-inbox', autoStart: true });
   await s.post(`/api/operators/${operator.id}/update`, { name: 'renamed' });
   await s.post(`/api/inboxes/${s.P}/operator`, { operatorId: null });
   await s.post('/api/default-operator', { operatorId: null });
   await s.post(`/api/operators/${operator.id}/delete`, {});
-  assert.equal(calls(), 3);
+  assert.deepEqual(s.cc.state.autostart, []);
+  assert.deepEqual(s.cc.state.hits.filter((h) => h.includes('autostart')), []);
 }));
 
 // Invariant: the routing rule: an inbox's own assignment beats the default; unassigned with no default is None.

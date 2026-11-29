@@ -56,7 +56,6 @@ export function createNotifier({
   const lanes = new Map(); // operatorId → {cancel, lastDelivery, lastError}
   const inFlight = new Set(); // the flushes running now
   const claimed = new Map(); // inboxId → the seqs inside prompts in flight
-  const status = { autoStart: null };
   const save = () => store.saveNotify(state);
 
   const routing = () => engine.settings().routing;
@@ -198,8 +197,8 @@ export function createNotifier({
   }
 
   // One routing edit: validated by `change` (src/operators.js), stored, then the notifier follows it.
-  async function reroute(change, { autoStart }) {
-    const result = await withLock(`routing:${store.dataDir}`, async () => {
+  async function reroute(change) {
+    return await withLock(`routing:${store.dataDir}`, async () => {
       const { routing: next, result: out } = change(routing(), inboxIds());
       await engine.saveRouting(next);
       const ids = new Set(next.operators.map((o) => o.id));
@@ -210,14 +209,6 @@ export function createNotifier({
       armOwed();
       return out;
     });
-    if (autoStart) {
-      try {
-        status.autoStart = { ok: true, ...(await cc.setAutoStart(true)) };
-      } catch (err) {
-        status.autoStart = { ok: false, code: err.code ?? 'INTERNAL', error: err.message };
-      }
-    }
-    return { ...result, autoStart: status.autoStart };
   }
 
   return {
@@ -238,13 +229,12 @@ export function createNotifier({
       lanes.clear();
     },
 
-    // Each edit validates in src/operators.js; creating an operator, or pointing an inbox or the default at one,
-    // turns on cc's auto-start for this plugin so the backend (and the notifier) runs from cc's boot.
-    createOperator: (input) => reroute((r) => ops.createOperator(r, input), { autoStart: true }),
-    updateOperator: (id, input) => reroute((r) => ops.updateOperator(r, id, input), { autoStart: false }),
-    deleteOperator: (id) => reroute((r, ids) => ops.deleteOperator(r, id, ids), { autoStart: false }),
-    assignInbox: (inbox, operatorId) => reroute((r, ids) => ops.assignInbox(r, inbox, operatorId, ids), { autoStart: operatorId !== null }),
-    setDefaultOperator: (operatorId) => reroute((r) => ops.setDefaultOperator(r, operatorId), { autoStart: operatorId !== null }),
+    // Each edit validates in src/operators.js.
+    createOperator: (input) => reroute((r) => ops.createOperator(r, input)),
+    updateOperator: (id, input) => reroute((r) => ops.updateOperator(r, id, input)),
+    deleteOperator: (id) => reroute((r, ids) => ops.deleteOperator(r, id, ids)),
+    assignInbox: (inbox, operatorId) => reroute((r, ids) => ops.assignInbox(r, inbox, operatorId, ids)),
+    setDefaultOperator: (operatorId) => reroute((r) => ops.setDefaultOperator(r, operatorId)),
 
     // For tests and shutdown: resolves once the flushes in progress have finished.
     settled: () => Promise.all([...inFlight]).then(() => {}),
@@ -262,7 +252,6 @@ export function createNotifier({
       })),
       assignments: routing().assignments,
       defaultOperator: routing().defaultOperator,
-      autoStart: status.autoStart,
     }),
   };
 }
