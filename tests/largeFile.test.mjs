@@ -24,8 +24,9 @@ import { waitFor } from './tcpHelpers.mjs';
 //   show about a GiB here.
 // - Bounded peaks: rss and array buffers, sampled during the transfer (after a GC each time), grow by less than
 //   PEAK_MAX. The peaks are short-lived chunk buffers V8 has not swept yet and allocator high-water: bounded, not zero.
-// - Sublinear: the FILE_MAX_BYTES peak is under SCALE times the peak of a SMALL transfer (the larger of two, so one
-//   quiet sample cannot tighten it) plus SCALE_FLOOR (a loaded machine moves peaks by tens of MiB). SMALL is large
+// - Sublinear: the FILE_MAX_BYTES peak is under SCALE times the peak of a SMALL transfer plus SCALE_FLOOR (a loaded
+//   machine moves peaks by tens of MiB). The SMALL peak is the largest of every sample of both SMALL transfers, raw
+//   (before the GC) and live (after it), so a quiet post-GC sample cannot understate the baseline and tighten the bound. SMALL is large
 //   enough that its chunk churn reaches the point where V8 collects external buffers, so its peak sits on the same
 //   plateau as the big one; a much smaller transfer ends before that and peaks near zero for that reason alone. Every
 //   peak here is measured from one origin, the baseline before the first transfer: rss is a high-water mark, so a
@@ -89,7 +90,8 @@ function memory() {
       clearInterval(timer);
       return {
         rss: mib(live.rss, base.rss), arrayBuffers: mib(live.ab, base.arrayBuffers), rawRss: mib(raw.rss, base.rss), rawArrayBuffers: mib(raw.ab, base.arrayBuffers),
-        abs: { rss: mib(live.rss, 0), arrayBuffers: mib(live.ab, 0) }, base: { rss: mib(base.rss, 0), arrayBuffers: mib(base.arrayBuffers, 0) },
+        abs: { rss: mib(live.rss, 0), arrayBuffers: mib(live.ab, 0) }, rawAbs: { rss: mib(raw.rss, 0), arrayBuffers: mib(raw.ab, 0) },
+        base: { rss: mib(base.rss, 0), arrayBuffers: mib(base.arrayBuffers, 0) },
       };
     },
     async settled() {
@@ -185,7 +187,7 @@ async function transfer(t, hubAddr = null) {
     assert.ok(p.rss < PEAK_MAX && p.arrayBuffers < PEAK_MAX, `${who} peaks: rss ${p.rss}, array buffers ${p.arrayBuffers} MiB`);
     for (const k of ['rss', 'arrayBuffers']) {
       const origin = small[0].peaks[who].base[k];
-      const smallPeak = Math.max(...small.map((x) => x.peaks[who].abs[k] - origin));
+      const smallPeak = Math.max(...small.flatMap((x) => [x.peaks[who].abs[k], x.peaks[who].rawAbs[k]]).map((v) => v - origin));
       const bigPeak = +(p.abs[k] - origin).toFixed(1);
       const bound = SCALE * Math.max(0, smallPeak) + SCALE_FLOOR;
       assert.ok(bigPeak < bound, `${who} ${k}: ${bigPeak} MiB at ${FILE_MAX_BYTES / MIB} MiB vs ${smallPeak.toFixed(1)} at ${SMALL / MIB} MiB, from one origin (bound ${bound.toFixed(1)})`);

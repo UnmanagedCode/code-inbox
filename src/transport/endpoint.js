@@ -369,8 +369,8 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
       },
       sync: () => queue(b, () => maintain(b)),
       // Files: this binding's own files, served over the file channel to the members who ask (only stores: this runs
-      // under the engine lock); an offer that leaves the set ends any transfer of it `absent`.
-      setOffers(list) { channel.offers(b, list, [...sessions]); },
+      // under the engine lock); a transfer of an offer that leaves the set ends `absent` on the next turn.
+      setOffers(list) { channel.offers(b, list); },
       // A fetch from the sender's session; without one the sender is dialed through the hubs (not awaited) and the
       // fetch waits (FILE_WAITING): peerOnline tells the engine when to try again.
       fetchFile(req) {

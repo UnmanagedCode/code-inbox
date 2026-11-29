@@ -199,14 +199,15 @@ export function createFileChannel({ lim, schedule, log }) {
   }
 
   return {
-    // Binding `b`'s offers: the full set (setOffers). A transfer of an offer that left it ends `absent`.
-    offers(b, list, sessions) {
+    // Binding `b`'s offers: the full set (setOffers, which may run under the engine lock, so this only stores). A
+    // transfer of an offer no longer in the set ends `absent` on the next turn, judged against the offers then.
+    offers(b, list) {
       b.offers = new Map(list.map((o) => [offerKey(o.route, o.msg), o]));
-      for (const s of sessions) {
-        for (const serve of [...(perSession.get(s)?.serves.values() ?? [])]) {
-          if (serve.b === b && !b.offers.has(serve.key)) endServe(s, serve, 'absent');
+      setImmediate(() => {
+        for (const [s, st] of perSession) {
+          for (const serve of [...st.serves.values()]) if (serve.b === b && !b.offers.has(serve.key)) endServe(s, serve, 'absent');
         }
-      }
+      });
     },
 
     // The file channel's JSON frames on session `s`, `from` proven and `to` (binding `b`) attached.

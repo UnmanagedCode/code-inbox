@@ -142,7 +142,7 @@ test('a fetch with no fdata for fileStallMs waits and cancels', async (t) => {
 });
 
 // Invariant: a sender serves only a reader of the route, and only what it offers now: a non-reader, and an offer
-// withdrawn mid-transfer, get FILE_ABSENT and never the rest of the bytes.
+// withdrawn mid-transfer, get FILE_ABSENT and never the rest of the bytes. Withdrawing writes nothing inside setOffers.
 test('a non-reader and a withdrawn offer get FILE_ABSENT', async (t) => {
   const denied = await pair(t, { mayRead: () => false });
   await assert.rejects(collect(denied.fetcher.transport.fetchFile(denied.req())), { code: 'FILE_ABSENT' });
@@ -150,7 +150,10 @@ test('a non-reader and a withdrawn offer get FILE_ABSENT', async (t) => {
   const it = fetcher.transport.fetchFile(req())[Symbol.asyncIterator]();
   await it.next();
   sender.transport.setOffers([]);
+  // setOffers only stores (it may run under the engine lock): the transfer it withdrew ends after it returns.
+  assert.equal(sender.e.stats().files.serving, 1, 'nothing ended inside setOffers');
   await assert.rejects(async () => { for (let r = await it.next(); !r.done; r = await it.next()); }, { code: 'FILE_ABSENT' });
+  assert.equal(sender.e.stats().files.serving, 0);
   await assert.rejects(collect(fetcher.transport.fetchFile(req())), { code: 'FILE_ABSENT' });
 });
 

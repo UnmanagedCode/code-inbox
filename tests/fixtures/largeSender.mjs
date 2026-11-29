@@ -54,7 +54,8 @@ const ops = {
     const g = (v, b) => +((v - b) / MIB).toFixed(1);
     return {
       rss: g(mem.live.rss, mem.base.rss), arrayBuffers: g(mem.live.ab, mem.base.arrayBuffers), rawRss: g(mem.raw.rss, mem.base.rss), rawArrayBuffers: g(mem.raw.ab, mem.base.arrayBuffers),
-      abs: { rss: g(mem.live.rss, 0), arrayBuffers: g(mem.live.ab, 0) }, base: { rss: g(mem.base.rss, 0), arrayBuffers: g(mem.base.arrayBuffers, 0) },
+      abs: { rss: g(mem.live.rss, 0), arrayBuffers: g(mem.live.ab, 0) }, rawAbs: { rss: g(mem.raw.rss, 0), arrayBuffers: g(mem.raw.ab, 0) },
+      base: { rss: g(mem.base.rss, 0), arrayBuffers: g(mem.base.arrayBuffers, 0) },
     };
   },
   // Growth since memStart once garbage is gone: array buffers are swept lazily, so GC twice around a pause.

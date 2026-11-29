@@ -198,7 +198,7 @@ The endpoint serves and fetches files over the file channel inside its sessions 
 
 | Concern | Answer |
 |---|---|
-| `setOffers` | Stores the binding's offers (`b.offers`, by route and message id); a transfer of an offer that left the set ends `fend absent` |
+| `setOffers` | Stores the binding's offers (`b.offers`, by route and message id) and nothing else; a transfer of an offer that left the set ends `fend absent` on the next turn (scheduled, judged against the offers then) |
 | Serving | An `fget` is answered from the offers only: the same route, message and sha256, and the fetcher may read the route (`view.mayRead`, `src/state.js` `mayRead`); else `fend absent`. The blob is opened and read chunk by chunk (each read awaited) within the fetcher's credit, sent with `session.writeBytes`. A read that fails (the blob deleted by retention) ends `absent` |
 | `fetchFile` | From the sender's pooled session, credit-driven; with no session for it, the sender is dialed through the hubs (not awaited) and the fetch waits (`FILE_WAITING`). The file store asks again on `peerOnline` and its timer |
 | `publishing` | `{}`: nothing is copied first |
