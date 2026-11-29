@@ -128,7 +128,7 @@ Network mode is the endpoint core (`endpoint.js`) with **links**: an optional li
 Each attempt:
 
 1. **Precheck:** a connection whose kind is not known to be a hub needs a free session slot (`canDial()`); a hub link takes none.
-2. `connect({host, port})`, then **the greeting** (`greeting.js`): send this install's `hello` (kind `endpoint`) and read the far end's. Anything but a v2 `hello` of a known kind fails the attempt `CONNECTION_PROTOCOL`; nothing within `TCP_HANDSHAKE_MS`, `CONNECTION_TIMEOUT`.
+2. `connect({host, port})`, then **the greeting** (`greeting.js`): send this install's `hello` (kind `endpoint`) and read the far end's. Anything but a `hello` of `HELLO_VERSION` and a known kind fails the attempt `CONNECTION_PROTOCOL`; nothing within `TCP_HANDSHAKE_MS`, `CONNECTION_TIMEOUT`.
 3. **Peer mode** (the far end said `endpoint`): an untargeted `dial` session (`target: null`, `via: 'direct'`) on the greeted socket. It accepts whoever proves there, except this install's own identities (a connection to its own listener fails `CONNECTION_REFUSED`). Up once the session is ready.
 4. **Hub mode** (the far end said `hub`): a hub-link client (`hubConn.js`) registers every identity; up on `ok` ([hub.md → The hub mode of a connection](hub.md#the-hub-mode-of-a-connection)).
 
@@ -142,7 +142,7 @@ Each attempt:
 | `shutdown()` | nothing is armed |
 
 - Timers use the injected `schedule` and `now`. A connection's reconnects never depend on contacts: whoever is at the address becomes reachable, strangers and hubs included.
-- **Errors** on a connection's row (never a REST refusal: connecting is asynchronous): a socket code (`ECONNREFUSED`, `ENOTFOUND`, …), `CONNECTION_TIMEOUT`, `CONNECTION_PROTOCOL` (not a v2 hello, a `bye` before it, or the handshake broke the protocol), `CONNECTION_REFUSED` (a `PROOF` refusal either way), `CONNECTION_LIMIT` (no session slot when the greeting ended), `CONNECTION_CLOSED` (the far end closed during the handshake), `HUB_REFUSED`, `HUB_DUPLICATE`.
+- **Errors** on a connection's row (never a REST refusal: connecting is asynchronous): a socket code (`ECONNREFUSED`, `ENOTFOUND`, …), `CONNECTION_TIMEOUT`, `CONNECTION_PROTOCOL` (not a hello of the current `HELLO_VERSION`, a `bye` before it, or the handshake broke the protocol), `CONNECTION_REFUSED` (a `PROOF` refusal either way), `CONNECTION_LIMIT` (no session slot when the greeting ended), `CONNECTION_CLOSED` (the far end closed during the handshake), `HUB_REFUSED`, `HUB_DUPLICATE`.
 - Two connections that reach the same hub register the same identities: the later registration wins and the other shows `HUB_DUPLICATE`.
 
 ### Pooling and duplicates

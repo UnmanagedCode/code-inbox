@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadIdentity } from '../src/identity.js';
 import { ANNOUNCE_MAX_BYTES, decodeRecord, encodeCard, encodeRecord } from '../src/records.js';
-import { HUB_FRAME_MAX, TCP_HELLO_FRAME_MAX } from '../src/transport/frames.js';
+import { HUB_BINARY_MAX, HUB_CHUNK_BYTES, HUB_FRAME_MAX, TCP_HELLO_FRAME_MAX, binaryHeader, encodeFrame, encodeHubData } from '../src/transport/frames.js';
 import { makeProofs, newHandshakeNonce, proofSigner } from '../src/transport/handshake.js';
 import { routeKey } from '../src/transport/index.js';
 import { TCP_REDIAL_MAX_MS, TCP_REDIAL_MIN_MS } from '../src/transport/endpoint.js';
@@ -51,10 +51,10 @@ eachHub('the hub routes a stream only to the link that proved its target', async
   A.send({ t: 'open', s: 1, to: b.fp });
   const incoming = await B.nextOf('incoming');
   assert.equal(incoming.s % 2, 0);
-  A.send({ t: 'data', s: 1, b: 'aGVsbG8' });
-  assert.deepEqual(await B.nextOf('data'), { t: 'data', s: incoming.s, b: 'aGVsbG8' });
-  B.send({ t: 'data', s: incoming.s, b: 'YmFjaw' });
-  assert.deepEqual(await A.nextOf('data'), { t: 'data', s: 1, b: 'YmFjaw' });
+  A.sendData(1, Buffer.from('hello'));
+  assert.deepEqual(await B.nextOf('data'), { t: 'data', s: incoming.s, b: Buffer.from('hello') });
+  B.sendData(incoming.s, Buffer.from('back'));
+  assert.deepEqual(await A.nextOf('data'), { t: 'data', s: 1, b: Buffer.from('back') });
   A.send({ t: 'open', s: 3, to: randomFp() });
   assert.deepEqual(await A.nextOf('close'), { t: 'close', s: 3, reason: 'ABSENT' });
   A.send({ t: 'open', s: 5, to: a.fp });
@@ -310,7 +310,7 @@ test('a hub that forges from is refused end to end', async (t) => {
 // by a stream that answers garbage leaves the outbox as it was.
 test('hub presence never fires peerOnline', async (t) => {
   const garbage = Buffer.concat([header(5), Buffer.from('{oops')]);
-  const lying = await lyingHub(t, { onOpen: (link, f) => { link.send({ t: 'data', s: f.s, b: b64(garbage) }); return true; } });
+  const lying = await lyingHub(t, { onOpen: (link, f) => { link.send(encodeHubData(f.s, garbage)); return true; } });
   const alice = await hubNode('alice', lying.addr);
   closeAll(t, alice);
   await waitFor(() => connected(alice), 'alice registered');
@@ -424,6 +424,26 @@ test('a client sends a hub only its registration, its own announces and stream f
   assert.deepEqual([...new Set(of(sent, 'open').map((f) => f.to))], [bob.fp]);
   const control = JSON.stringify(sent.filter((f) => f.t !== 'data' && f.t !== 'open' && f.t !== 'announce'));
   for (const fp of [bob.fp, carol.fp, dave.fp]) assert.ok(!control.includes(fp));
+});
+
+// Invariant (wire overhead): stream bytes cross the hub raw. A whole chunk of n bytes reaches the far end as one binary
+// `data` frame of exactly n + 8 bytes on the wire (the length word and the stream id), its bytes verbatim: no base64.
+eachHub('stream bytes cross the hub raw: a chunk of n bytes costs n + 8 on the wire', async (t, impl) => {
+  const { port } = await impl.start(t);
+  const [a, b] = [await newIdentity(), await newIdentity()];
+  const A = await rawHubLink(port, [a]);
+  const B = await rawHubLink(port, [b]);
+  closeAll(t, A, B);
+  A.send({ t: 'open', s: 1, to: b.fp });
+  const incoming = await B.nextOf('incoming');
+  const payload = crypto.randomBytes(HUB_CHUNK_BYTES);
+  const [bytesBefore, framesBefore] = [B.bytesIn, B.frames.length];
+  A.sendData(1, payload);
+  const got = await B.nextOf('data');
+  assert.deepEqual([got.s, got.b.equals(payload)], [incoming.s, true]);
+  // Whatever else arrived meanwhile (a roster notice) is a JSON frame of its own encoded size.
+  const others = B.frames.slice(framesBefore).filter((f) => f !== got).reduce((n, f) => n + encodeFrame(f).length, 0);
+  assert.equal(B.bytesIn - bytesBefore - others, payload.length + 8);
 });
 
 // ---- the roster ----
@@ -560,7 +580,7 @@ eachHub('hub framing limits close a link', async (t, impl) => {
     { t: 'ping', x: 1 },
     { t: 'open', s: 2, to: a.fp },
     { t: 'incoming', s: 2 },
-    { t: 'data', s: 1, b: 'a+b/' },
+    { t: 'data', s: 1, b: 'a+b/' }, // data is binary: a JSON one is refused
     { t: 'announce', rec: b64(Buffer.alloc(ANNOUNCE_MAX_BYTES + 1, 1)) },
     { t: 'watch', id: 1, fps: [a.fp] },
   ];
@@ -570,6 +590,14 @@ eachHub('hub framing limits close a link', async (t, impl) => {
     raw.send(f);
     await raw.whenClosed;
     assert.deepEqual(raw.frames.at(-1), { t: 'bye', reason: 'PROTOCOL' }, JSON.stringify(f).slice(0, 60));
+  }
+  // Binary data outside its rules: stream id 0 (PROTOCOL), a body over a whole chunk (LIMIT from its header alone).
+  for (const [bytes, reason] of [[encodeHubData(0, Buffer.from('x')), 'PROTOCOL'], [binaryHeader(HUB_BINARY_MAX + 1), 'LIMIT']]) {
+    const raw = await rawHubLink(port, [a]);
+    closeAll(t, raw);
+    raw.write(bytes);
+    await raw.whenClosed;
+    assert.deepEqual(raw.frames.at(-1), { t: 'bye', reason }, reason);
   }
   // A reopened stream id.
   const b = await newIdentity();
@@ -619,8 +647,8 @@ eachHub('hub connection and stream caps hold and a flooded receiver keeps its li
   await R.nextOf('incoming');
   // R stops reading: the hub's writes to it stay buffered. One stream pushed past the cap is closed on both ends.
   await accepted[0].cork();
-  const chunk = 'A'.repeat(1500);
-  for (let i = 0; i < 4; i += 1) S.send({ t: 'data', s: 1, b: chunk });
+  const chunk = Buffer.alloc(1500, 'A');
+  for (let i = 0; i < 4; i += 1) S.sendData(1, chunk);
   assert.deepEqual(await S.nextOf('close'), { t: 'close', s: 1, reason: 'LIMIT' });
   await accepted[0].uncork();
   await waitFor(() => R.frames.some((f) => f.t === 'close' && f.s === toR.s), 'the close at R');
@@ -644,11 +672,11 @@ eachHub('a slow receiver loses only the stream over its own cap', async (t, impl
   await R.nextOf('incoming');
   await R.nextOf('incoming');
   await accepted[0].cork();
-  const chunk = 'B'.repeat(3000);
-  for (let i = 0; i < 2; i += 1) S1.send({ t: 'data', s: 1, b: chunk });
+  const chunk = Buffer.alloc(3000, 'B');
+  for (let i = 0; i < 2; i += 1) S1.sendData(1, chunk);
   S1.send({ t: 'ping' });
   await S1.nextOf('pong');
-  for (let i = 0; i < 2; i += 1) S2.send({ t: 'data', s: 1, b: chunk });
+  for (let i = 0; i < 2; i += 1) S2.sendData(1, chunk);
   S2.send({ t: 'ping' });
   await S2.nextOf('pong');
   await accepted[0].uncork();
@@ -667,12 +695,12 @@ eachHub('filling every stream to a non-reading receiver closes streams, never it
   const A = await rawHubLink(port, [a]);
   closeAll(t, R, A);
   await accepted[0].cork();
-  const chunk = 'C'.repeat(2500);
+  const chunk = Buffer.alloc(2500, 'C');
   let s = 1;
   for (let round = 0; round < 3; round += 1) {
     const opened = [];
     for (let i = 0; i < limits.maxStreams; i += 1, s += 2) { A.send({ t: 'open', s, to: r.fp }); opened.push(s); }
-    for (let i = 0; i < 4; i += 1) for (const x of opened) A.send({ t: 'data', s: x, b: chunk });
+    for (let i = 0; i < 4; i += 1) for (const x of opened) A.sendData(x, chunk);
     A.send({ t: 'ping' });
     await A.nextOf('pong');
     await waitFor(() => opened.every((x) => A.frames.some((f) => f.t === 'close' && f.s === x)), `round ${round}: every stream closed`);
@@ -702,8 +730,8 @@ eachHub('control frames a full link cannot take are dropped, never the link', as
   await R.nextOf('incoming');
   await accepted[0].cork();
   // Each stream end just under its cap: together the link's data total, all but a frame's worth.
-  const chunk = 'D'.repeat(2600);
-  for (const s of [1, 3]) for (let i = 0; i < 3; i += 1) A.send({ t: 'data', s, b: chunk });
+  const chunk = Buffer.alloc(2600, 'D');
+  for (const s of [1, 3]) for (let i = 0; i < 3; i += 1) A.sendData(s, chunk);
   A.send({ t: 'ping' });
   await A.nextOf('pong');
   assert.deepEqual(of(A.frames, 'close'), [], 'no stream over its cap');

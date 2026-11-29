@@ -6,7 +6,7 @@ never trusted for authenticity. The same behaviour as src/hub/hub.js, limits and
 import asyncio
 import base64
 
-from .frames import FrameError, encode_frame
+from .frames import STREAM_ID_MAX, FrameError, encode_frame, encode_hub_data
 from .hubconn import create_hub_conn
 from .netio import create_server as default_create_server
 from .records import decode_announce
@@ -134,7 +134,8 @@ class _Hub:
             if target is None or target is c:
                 c.send({'t': 'close', 's': f['s'], 'reason': 'ABSENT'})
                 return
-            if len(target.streams) >= self.lim['maxStreams']:
+            # A target whose stream ids are used up takes no more streams (it reconnects for fresh ones).
+            if len(target.streams) >= self.lim['maxStreams'] or target.next_s > STREAM_ID_MAX:
                 c.send({'t': 'close', 's': f['s'], 'reason': 'LIMIT'})
                 return
             s2 = target.next_s
@@ -151,7 +152,7 @@ class _Hub:
                 self.dropped += 1
                 return
             peer = end['peer']
-            buf = encode_frame({'t': 'data', 's': peer['s'], 'b': f['b']})
+            buf = encode_hub_data(peer['s'], f['b'])
             to = peer['conn']
             # A receiver that does not keep up loses this stream, never its link, nor its other streams before the
             # link's whole data budget is held.

@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { TCP_FRAME_MAX, createDecoder, encodeFrame } from '../src/transport/frames.js';
+import { BinaryFrame, HELLO_VERSION, TCP_FRAME_MAX, createDecoder, encodeFrame } from '../src/transport/frames.js';
 import { boundFps, dialBound, makeProofs, newHandshakeNonce, proofSigner } from '../src/transport/handshake.js';
 
 // Helpers for the endpoint tests: raw protocol connections, stand-in views and sinks, and the engine-level flows
@@ -36,8 +36,10 @@ export async function countingListener(port = 0) {
 
 // A raw protocol connection over `socket`, collecting every frame it receives (decoded JSON, unvalidated).
 // `next()` resolves the next unread frame, or null once the socket closed. `onFrame(f, conn)` sees each frame first.
-export function rawConn(socket, { onFrame } = {}) {
-  const decoder = createDecoder({ maxFrame: TCP_FRAME_MAX });
+// `binary` = {max, parse(body) → frame} takes binary frames too (a hub link's `data`); without it one is LIMIT.
+// `bytesIn` counts every byte the socket received.
+export function rawConn(socket, { onFrame, binary } = {}) {
+  const decoder = createDecoder({ maxFrame: TCP_FRAME_MAX, binaryMax: binary?.max ?? 0 });
   const frames = [];
   let read = 0;
   let wake = null;
@@ -59,12 +61,18 @@ export function rawConn(socket, { onFrame } = {}) {
       }
     },
     whenClosed: null,
+    bytesIn: 0,
     destroy: () => socket.destroy(),
   };
   conn.whenClosed = new Promise((r) => socket.once('close', () => { conn.closed = true; wake?.(); r(); }));
   socket.on('data', (chunk) => {
+    conn.bytesIn += chunk.length;
     decoder.push(chunk);
-    for (let f; (f = decoder.next()) !== null;) { frames.push(f); onFrame?.(f, conn); }
+    for (let f; (f = decoder.next()) !== null;) {
+      if (f instanceof BinaryFrame) f = binary.parse(f.body);
+      frames.push(f);
+      onFrame?.(f, conn);
+    }
     wake?.();
   });
   socket.on('error', () => {});
@@ -77,8 +85,8 @@ export async function rawConnect(port, opts) {
   return rawConn(socket, opts);
 }
 
-// A v2 endpoint hello.
-export const helloFrame = (nonce = newHandshakeNonce(), kind = 'endpoint') => ({ t: 'hello', v: 2, nonce, kind });
+// An endpoint hello of the current version.
+export const helloFrame = (nonce = newHandshakeNonce(), kind = 'endpoint') => ({ t: 'hello', v: HELLO_VERSION, nonce, kind });
 
 // A minimal well-behaved peer's answers: every pull denied, pongs.
 function answer(f, conn) {

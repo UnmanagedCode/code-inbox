@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { createHub } from '../src/hub/hub.js';
 import { decodeRecord } from '../src/records.js';
-import { TCP_FRAME_MAX, createDecoder, encodeFrame } from '../src/transport/frames.js';
+import { HUB_BINARY_MAX, HUB_CHUNK_BYTES, HUB_DATA_ID_BYTES, TCP_FRAME_MAX, createDecoder, encodeFrame, encodeHubData } from '../src/transport/frames.js';
 import { dialBound, makeProofs, newHandshakeNonce, proofSigner } from '../src/transport/handshake.js';
 import { createHubConn } from '../src/transport/hubConn.js';
 import { SESSION_LIMITS } from '../src/transport/tcpSession.js';
@@ -13,6 +13,15 @@ import { helloFrame, rawConnect } from './tcpHelpers.mjs';
 
 const b64 = (bytes) => Buffer.from(bytes).toString('base64url');
 
+// How a raw hub link reads a binary frame: as `data` {t, s, b: raw bytes}, unvalidated.
+export const HUB_DATA = { max: HUB_BINARY_MAX, parse: (body) => ({ t: 'data', s: body.readUInt32BE(0), b: Buffer.from(body.subarray(HUB_DATA_ID_BYTES)) }) };
+
+// Writes `bytes` into stream `s` of a raw link as binary `data` frames of at most HUB_CHUNK_BYTES each.
+function sendData(link, s, bytes) {
+  const buf = Buffer.from(bytes);
+  for (let i = 0; i < buf.length; i += HUB_CHUNK_BYTES) link.write(encodeHubData(s, buf.subarray(i, i + HUB_CHUNK_BYTES)));
+}
+
 // A real hub on 127.0.0.1:0. `createServer` reaches the accepted sockets (tests that cork them).
 export async function startHub(t, { limits, schedule, createServer, port = 0 } = {}) {
   const hub = createHub({ port, limits, ...(schedule ? { schedule } : {}), ...(createServer ? { createServer } : {}) });
@@ -21,10 +30,12 @@ export async function startHub(t, { limits, schedule, createServer, port = 0 } =
   return { hub, port: bound.port, addr: `127.0.0.1:${bound.port}` };
 }
 
-// A raw hub link: hello, then (with identities) `register` proofs and `ok`. Collects every frame (decoded JSON,
-// unvalidated) like tcpHelpers' rawConn. `register: false` stops after the hello exchange.
+// A raw hub link: hello, then (with identities) `register` proofs and `ok`. Collects every frame (decoded JSON, and
+// binary `data` as {t, s, b: bytes}; unvalidated) like tcpHelpers' rawConn. `sendData(s, bytes)` writes binary
+// `data`. `register: false` stops after the hello exchange.
 export async function rawHubLink(port, identities = [], { register = true } = {}) {
-  const conn = await rawConnect(port);
+  const conn = await rawConnect(port, { binary: HUB_DATA });
+  conn.sendData = (s, bytes) => sendData(conn, s, bytes);
   const theirs = await conn.nextOf('hello');
   const nonce = newHandshakeNonce();
   conn.send(helloFrame(nonce));
@@ -50,11 +61,11 @@ function tunnelOf(link, s) {
     for (; seen < link.frames.length; seen += 1) {
       const f = link.frames[seen];
       if (f.s !== s) continue;
-      if (f.t === 'data') { decoder.push(Buffer.from(f.b, 'base64url')); for (let x; (x = decoder.next()) !== null;) tun.frames.push(x); }
+      if (f.t === 'data') { decoder.push(f.b); for (let x; (x = decoder.next()) !== null;) tun.frames.push(x); }
       if (f.t === 'close') tun.closed = f.reason;
     }
   };
-  tun.send = (obj) => link.send({ t: 'data', s, b: b64(encodeFrame(obj)) });
+  tun.send = (obj) => sendData(link, s, encodeFrame(obj));
   tun.next = async () => {
     for (;;) {
       pump();
@@ -133,7 +144,7 @@ export async function lyingHub(t, { route, onOpen, refuse = false } = {}) {
           target.send({ t: 'incoming', s: s2 });
         } else if (f.t === 'data') {
           const p = c.pairs.get(f.s);
-          if (p) p[0].send({ t: 'data', s: p[1], b: f.b });
+          if (p) p[0].send(encodeHubData(p[1], f.b));
         } else if (f.t === 'close') {
           const p = c.pairs.get(f.s);
           if (p) { c.pairs.delete(f.s); p[0].pairs.delete(p[1]); p[0].send({ t: 'close', s: p[1], reason: 'CLOSED' }); }
@@ -172,7 +183,7 @@ export async function lyingHub(t, { route, onOpen, refuse = false } = {}) {
       for (const [s, [peer]] of link.pairs) if (peer === other) return s;
       return null;
     },
-    inject: (link, s, frame) => link.send({ t: 'data', s, b: b64(encodeFrame(frame)) }),
+    inject: (link, s, frame) => link.send(encodeHubData(s, encodeFrame(frame))),
     notify: (link, frame) => link.send(frame),
     close() {
       srv.close();

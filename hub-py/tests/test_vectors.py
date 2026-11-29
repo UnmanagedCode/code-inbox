@@ -7,7 +7,8 @@ from pathlib import Path
 
 from code_inbox_hub import wire
 from code_inbox_hub.addr import HubInvalid, is_host, is_loopback_host, validate_hub_listen
-from code_inbox_hub.frames import FrameError, Decoder, encode_frame, parse_hub_frame
+from code_inbox_hub import frames
+from code_inbox_hub.frames import BinaryFrame, FrameError, Decoder, encode_frame, encode_hub_data, parse_hub_data, parse_hub_frame
 from code_inbox_hub.handshake import proof_bytes, verify_proofs
 from code_inbox_hub import records
 from code_inbox_hub.records import decode_announce
@@ -57,13 +58,13 @@ class FrameVectors(unittest.TestCase):
         """Split and coalesced input reassembles; a header over the max is LIMIT before the body arrives; a zero
         length or a non-JSON body is PROTOCOL; the frames before a bad one are still yielded."""
         for c in vector('frames')['decode']:
-            d = Decoder(c['maxFrame'])
+            d = Decoder(c['maxFrame'], c.get('binaryMax', 0))
             got, error = [], None
             try:
                 for chunk in c['chunks']:
                     d.push(bytes.fromhex(chunk))
                     while (f := d.next()) is not None:
-                        got.append(f)
+                        got.append({'binary': f.body.hex()} if isinstance(f, BinaryFrame) else f)
             except FrameError as err:
                 error = err.code
             self.assertEqual(got, c['frames'], c['name'])
@@ -81,6 +82,32 @@ class FrameVectors(unittest.TestCase):
             except FrameError as err:
                 got = {'error': err.code}
             self.assertEqual(got, expand_deep(c['expect']), c['name'])
+
+
+    def test_encode_hub_data_writes_the_exact_bytes(self):
+        """A binary data frame: the length word with bit 31 set, the u32 stream id, the raw bytes; no base64."""
+        for c in vector('frames')['encodeHubData']:
+            self.assertEqual(encode_hub_data(c['s'], bytes.fromhex(c['payload'])).hex(), c['hex'], c['name'])
+
+    def test_parse_hub_data_reproduces_the_vectors(self):
+        """A data body is a stream id 1..STREAM_ID_MAX and 1..HUB_CHUNK_BYTES bytes, where the phase lists data."""
+        fill = lambda f: f['byte'] * f['n']
+        for c in vector('frames')['parseHubData']:
+            body = bytes.fromhex(c['hex'] if 'hex' in c else c['id'] + fill(c['fill']))
+            expect = c['expect']
+            if 'frame' in expect and 'fill' in expect['frame']['b']:
+                expect = {'frame': {**expect['frame'], 'b': {'hex': fill(expect['frame']['b']['fill'])}}}
+            try:
+                got = {'frame': plain(parse_hub_data(body, c['role'], c['phase']))}
+            except FrameError as err:
+                got = {'error': err.code}
+            self.assertEqual(got, expect, c['name'])
+
+    def test_binary_constants_are_the_specs(self):
+        self.assertEqual((frames.BINARY_FLAG, frames.HUB_DATA_ID_BYTES, frames.STREAM_ID_MAX, frames.HELLO_VERSION),
+                         (wire.WIRE['frames']['BINARY_FLAG'], wire.WIRE['hubLink']['HUB_DATA_ID_BYTES'], wire.WIRE['hubLink']['STREAM_ID_MAX'], wire.WIRE['frames']['HELLO_VERSION']))
+        self.assertFalse(hasattr(frames, 'HUB_DATA_MAX'))
+        self.assertNotIn('chunk', frames.KINDS)
 
 
 class RecordVectors(unittest.TestCase):

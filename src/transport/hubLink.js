@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { decodeRecord } from '../records.js';
-import { FrameError, HUB_CHUNK_BYTES } from './frames.js';
+import { FrameError, HUB_CHUNK_BYTES, STREAM_ID_MAX, encodeHubData } from './frames.js';
 import { TCP_WRITE_BUFFER_MAX } from './tcpSession.js';
 
 // The hub mode of a connection (docs/hub.md → The hub mode of a connection): over one registered link to a hub,
@@ -14,7 +14,7 @@ export const HUB_STREAM_BUFFER_MAX = TCP_WRITE_BUFFER_MAX; // inbound bytes a pa
 // ---- streams ----
 
 // The socket-like byte pipe one tunneled session runs on: the subset of net.Socket that tcpSession.js uses. `pipe`
-// = {data(b64, onFlushed) → bool, close(reason)} on the stream's own link connection. `writableLength` counts only
+// = {data(bytes, onFlushed) → bool, close(reason)} on the stream's own link connection. `writableLength` counts only
 // this stream's bytes not yet flushed to the link socket, so a session's back-pressure limit sees its own writes, not
 // those of the other sessions sharing the link. A paused stream holds inbound chunks and never pauses the link; over
 // HUB_STREAM_BUFFER_MAX held bytes it is closed LIMIT (pulls recover).
@@ -37,7 +37,7 @@ export class HubStream extends EventEmitter {
       this.writableLength += part.length;
       let flushed = false;
       const release = () => { if (!flushed) { flushed = true; this.writableLength -= part.length; } };
-      if (!this.pipe.data(part.toString('base64url'), release)) release();
+      if (!this.pipe.data(part, release)) release();
     }
     return true;
   }
@@ -105,7 +105,7 @@ export function createHubSide(core, conn, link) {
 
   function newStream(s) {
     const st = new HubStream({
-      data: (b, onFlushed) => conn.send({ t: 'data', s, b }, onFlushed),
+      data: (b, onFlushed) => conn.send(encodeHubData(s, b), onFlushed),
       close: (reason) => {
         if (streams.get(s) === st) streams.delete(s);
         if (up()) conn.send({ t: 'close', s, reason });
@@ -133,7 +133,7 @@ export function createHubSide(core, conn, link) {
       if (streams.has(f.s)) throw new FrameError('PROTOCOL', `stream ${f.s} is already open`);
       core.accept(newStream(f.s), { via: 'hub', link });
     } else if (f.t === 'data') {
-      streams.get(f.s)?.receive(Buffer.from(f.b, 'base64url'));
+      streams.get(f.s)?.receive(f.b);
     } else if (f.t === 'close') {
       const st = streams.get(f.s);
       if (!st) return;
@@ -155,6 +155,8 @@ export function createHubSide(core, conn, link) {
     if (!up() || !present.has(fp) || !core.canDial()) return Promise.resolve();
     const bo = fpBackoff.get(fp);
     if (bo && now() < bo.nextAt) return Promise.resolve();
+    // Stream ids used up: leave the link (bye LIMIT); the connection reconnects and ids start again at 1.
+    if (nextS > STREAM_ID_MAX) { conn.close('LIMIT'); return Promise.resolve(); }
     const s = nextS;
     nextS += 2;
     const st = newStream(s);

@@ -6,7 +6,7 @@ A hub is a standalone router for installs that cannot reach each other directly 
 - the hub moves opaque bytes: it parses only its own link frames (and checks the announces clients give it), never a tunneled byte;
 - the hub stores nothing on disk, holds no key and signs nothing. It is never trusted for authenticity, and it **sees everything** it relays ([Hub security](#hub-security)).
 
-Wire format: [protocol.md → Hub link wire format](protocol.md#hub-link-wire-format). A connection detects a hub from its `hello` and becomes a hub link ([The hub mode of a connection](#the-hub-mode-of-a-connection)); the endpoint core is shared with direct sessions ([transport.md → Network endpoint](transport.md#network-endpoint-srctransportnetworkjs-endpointjs)).
+Wire format: [protocol.md → Hub link wire format](protocol.md#hub-link-wire-format). Stream bytes travel as raw binary `data` frames. A hub and its clients must speak the same `HELLO_VERSION` (`wire/spec.json`): an older install or hub is refused at the hello, never mid-stream. A connection detects a hub from its `hello` and becomes a hub link ([The hub mode of a connection](#the-hub-mode-of-a-connection)); the endpoint core is shared with direct sessions ([transport.md → Network endpoint](transport.md#network-endpoint-srctransportnetworkjs-endpointjs)).
 
 ## Running the hub
 
@@ -27,7 +27,7 @@ Exposure is deliberate: bind loopback and front the hub with an SSH tunnel or re
 
 ### Limits (`wire/spec.json`)
 
-Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, `frames`, `session`, `records`) and exported by `src/hub/hub.js`, `src/transport/frames.js`, `src/transport/tcpSession.js` and `src/records.js`; any hub implementation reads the same file. `HUB_DATA_MAX` is derived from `HUB_CHUNK_BYTES` in code.
+Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, `frames`, `session`, `records`) and exported by `src/hub/hub.js`, `src/transport/frames.js`, `src/transport/tcpSession.js` and `src/records.js`; any hub implementation reads the same file.
 
 | Constant | Bounds |
 |---|---|
@@ -37,7 +37,9 @@ Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, 
 | `HUB_WRITE_BUFFER_MAX` | unflushed stream data the hub holds toward one **stream end**; a `data` that would pass it closes that stream on both ends (`LIMIT`) |
 | `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` | the link's **data total**: unflushed stream data toward one link, every end counted, closed streams' still-unflushed bytes included; a `data` that would pass it closes the stream it belongs to (`LIMIT`) |
 | `HUB_CONTROL_BUFFER_MAX` | how far the link's **whole total** (every unflushed byte toward it, data and control frames together) may go beyond the data total. It is not a reserve: a control frame (`incoming`, `close`, `peer`, `gone`, `ping`, `pong`) is admitted while the whole total has room, so control frames may fill data room data does not use. A frame that would pass the whole total is **dropped**, never the link (a `data` frame dropped this way closes its stream, `LIMIT`), except a roster frame (`peer`, `gone`), which **waits** ([The roster](#the-roster)) |
-| `HUB_FRAME_MAX`, `HUB_CHUNK_BYTES`, `HUB_DATA_MAX` | frame size after `ok`; raw bytes per `data`; its base64url length |
+| `HUB_FRAME_MAX` | a JSON frame after `ok` |
+| `HUB_CHUNK_BYTES`, `HUB_DATA_ID_BYTES` | raw bytes per binary `data` frame; the stream id before them (the link's binary limit is their sum) |
+| `STREAM_ID_MAX` | the largest stream id on a link |
 | `ANNOUNCE_MAX_BYTES` | one announce: an `announce` frame's `rec`, a `peer` frame's |
 | `TCP_HELLO_FRAME_MAX`, `TCP_HANDSHAKE_MS`, `TCP_FRAME_MS`, `TCP_IDLE_MS`, `TCP_PING_MS` | as for endpoint sessions: frame size before `ok`; registration deadline; a partial frame; silence; keepalive |
 
@@ -50,7 +52,7 @@ Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, 
 - **Register:** `verifyProofs(ids, 'hub', clientNonce, hubNonce, '')`; a failure is `bye PROOF`. Then, in order: every other link holding one of those fps gets `bye DUPLICATE` and is torn down (**newest registration wins**); the fps map to this link; `ok`; the roster is updated (below).
 - **`announce {rec}`:** checked: it decodes (`decodeRecord`: envelope, signature, schema), is an `announce`, and its signer is an fp this link registered and still holds. Anything else is `bye PROTOCOL`. Kept per link, latest wins; every other ready link is told (`peer`).
 - **`open {s, to}`:** an `s` already open on the link is `bye PROTOCOL`. `close {s, LIMIT}` when the opener or the target is at `HUB_MAX_STREAMS`; `close {s, ABSENT}` when no other link registered `to` (the opener's own fp included). Otherwise the target gets `incoming {s: s2}` (an even id of its own) and the two ends are paired. `incoming` names nobody.
-- **`data {s, b}`:** forwarded as `data {peerS, b}` unless it would pass the receiving end's `HUB_WRITE_BUFFER_MAX`, the receiving link's data total, or its whole total: then that stream closes `LIMIT` at both ends, and the receiver's link carries on. While the link is below both totals, its other streams carry on too. An unknown `s` (it raced a close) is dropped and counted in `dropped`.
+- **`data` (binary: `s`, raw bytes):** forwarded as a fresh binary `data` frame for `peerS` with the same bytes (`encodeHubData`: a copy, never decoded or re-encoded), unless it would pass the receiving end's `HUB_WRITE_BUFFER_MAX`, the receiving link's data total, or its whole total: then that stream closes `LIMIT` at both ends, and the receiver's link carries on. While the link is below both totals, its other streams carry on too. An unknown `s` (it raced a close) is dropped and counted in `dropped`.
 - **A link that cannot take a control frame** (it would pass the link's whole total) does not get it: the frame is dropped and counted in `dropped`, and the link stays up. A dropped `close` or `incoming` leaves the receiver's session on that stream to its own deadlines (handshake, idle); pulls on the next session recover anything lost. The hub never destroys a link for its write buffer.
 - **`close {s}`:** the peer end gets `close {peerS, CLOSED}`; the pair is forgotten. An unknown `s` is ignored.
 - **Link close:** its announces are dropped; its fps still mapped to it are dropped and every other ready link is told (`gone`); every stream's peer end gets `close GONE`.
@@ -104,7 +106,8 @@ A configured connection (`src/transport/connection.js`) whose far end says `hell
 ### Streams
 
 - Stream ids are per link: odd ids are the client's (streams it opens), even ids the hub's (streams it receives).
-- A `HubStream` is the socket-like object a session (`tcpSession.js`, unchanged) runs on: `write` splits into `HUB_CHUNK_BYTES` chunks sent as `data`; `destroy` / `destroySoon` send `close {s, CLOSED}` once; inbound `data` is decoded and emitted; an inbound `close` ends it without a reply.
+- A `HubStream` is the socket-like object a session (`tcpSession.js`, unchanged) runs on: `write` splits into `HUB_CHUNK_BYTES` chunks sent as binary `data` (n + 8 bytes on the wire for n bytes); `destroy` / `destroySoon` send `close {s, CLOSED}` once; inbound `data` bytes are emitted as they are; an inbound `close` ends it without a reply.
+- **Stream ids run out** only after `STREAM_ID_MAX` / 2 opens on one link: the client then leaves the link with `bye LIMIT` and reconnects (ids start again); the hub answers an open toward a target whose ids ran out `close LIMIT`.
 - **Back-pressure is per stream:** `writableLength` counts only this stream's bytes not yet flushed to the link socket, so a session's `TCP_WRITE_BUFFER_MAX` check never sees, and is never closed by, another session's bytes on the shared link. The link's own cap is `maxConnections` × `writeBufferMax`, the sum of every session's.
 - **A paused stream never pauses the link:** it holds inbound chunks; over `HUB_STREAM_BUFFER_MAX` held bytes it closes `LIMIT`, and pulls recover the lost frames on the next session.
 - An `incoming` stream goes to the core's `accept`; beyond the core's caps it is closed at once.

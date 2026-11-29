@@ -7,7 +7,7 @@ import { ENDPOINT_LIMITS, TCP_REDIAL_MIN_MS } from '../src/transport/endpoint.js
 import { connectionLink } from '../src/transport/connection.js';
 import { proofSigner } from '../src/transport/handshake.js';
 import { TCP_DEFAULT_PORT, createNetworkEndpoint, validateNetworkConfig } from '../src/transport/network.js';
-import { encodeFrame } from '../src/transport/frames.js';
+import { HELLO_VERSION, encodeFrame } from '../src/transport/frames.js';
 import { fakeClock, makeInstall, silentLog, tmpDir } from './helpers.mjs';
 import { lyingHub, startHub } from './hubHelpers.mjs';
 import { netNode, relay } from './netHelpers.mjs';
@@ -51,13 +51,14 @@ test('a connection detects a peer or a hub from the far end\'s hello', async (t)
   assert.deepEqual(alice.online, [bob.fp]);
 });
 
-// Invariant (realistic input): a far end that is not a v2 endpoint or hub (an old peer, another service, one that
-// says bye) fails the attempt CONNECTION_PROTOCOL on the connection's row and is retried with doubling backoff; a
-// listener refuses a hello that claims to be a hub.
-test('a far end that does not speak a v2 hello is refused, shown on the connection, and retried with backoff', async (t) => {
+// Invariant (realistic input): a far end that is not an endpoint or hub of HELLO_VERSION (an old peer or hub, another
+// service, one that says bye) fails the attempt CONNECTION_PROTOCOL on the connection's row and is retried with
+// doubling backoff; a listener refuses a hello that claims to be a hub.
+test('a far end that does not speak the current hello is refused, shown on the connection, and retried with backoff', async (t) => {
   const answers = [
     encodeFrame({ t: 'hello', v: 1, nonce: 'c'.repeat(64) }),
-    encodeFrame({ t: 'hello', v: 2, nonce: 'c'.repeat(64), kind: 'relay' }),
+    encodeFrame({ t: 'hello', v: HELLO_VERSION - 1, nonce: 'c'.repeat(64), kind: 'endpoint' }),
+    encodeFrame({ t: 'hello', v: HELLO_VERSION, nonce: 'c'.repeat(64), kind: 'relay' }),
     Buffer.from('HTTP/1.1 400 Bad Request\r\n\r\n'),
     encodeFrame({ t: 'bye', reason: 'STOP' }),
   ];

@@ -2,9 +2,10 @@ import { ANNOUNCE_MAX_BYTES, FP_RE, RECORD_MAX_BYTES } from '../records.js';
 import { WIRE } from '../wire.js';
 import { isRoute } from './index.js';
 
-// The TCP wire format (docs/protocol.md → TCP wire format): a 4-byte unsigned big-endian length, then that many
-// bytes of UTF-8 JSON, one object with a string field `t`. Every frame is checked against an exact schema for the
-// phase it arrives in. Pure: no sockets here. What a hub needs (limits, the common and hub-link schemas, the hub
+// The TCP wire format (docs/protocol.md → TCP wire format): a 4-byte unsigned big-endian length word, then that many
+// bytes. With bit 31 clear the body is UTF-8 JSON, one object with a string field `t`, checked against an exact schema
+// for the phase it arrives in; with bit 31 set (BINARY_FLAG) it is a binary frame of raw bytes, whose layout its link
+// defines (a hub-link `data`). Pure: no sockets here. What a hub needs (limits, the common and hub-link schemas, the hub
 // phases) is wire/spec.json's (`WIRE.frames`, `WIRE.hubLink`); the endpoint-only frames are defined here.
 
 const F = WIRE.frames;
@@ -19,6 +20,8 @@ export const HELLO_VERSION = F.HELLO_VERSION;
 // `hub`. An outbound connection learns from the far end's hello which protocol it reached.
 export const HELLO_KINDS = F.HELLO_KINDS;
 export const BYE_REASONS = F.BYE_REASONS;
+// Bit 31 of the length word: the frame is binary, its length the low 31 bits.
+export const BINARY_FLAG = F.BINARY_FLAG;
 
 // `code` is the `bye` reason the session closes with: LIMIT (a size limit) or PROTOCOL (anything else).
 export class FrameError extends Error {
@@ -35,26 +38,45 @@ export function encodeFrame(obj) {
   return Buffer.concat([head, body]);
 }
 
-// Reassembles frames from socket chunks. `next()` yields one parsed JSON object or null (incomplete); it throws
-// FrameError LIMIT as soon as a header declares more than the current max, before the body is buffered, so
-// `setMax` takes effect from the very next frame. `pending()` is the bytes of an incomplete frame held.
-export function createDecoder({ maxFrame }) {
+// A binary frame's body, as the decoder yields it: raw bytes, never parsed.
+export class BinaryFrame {
+  constructor(body) { this.body = body; }
+}
+
+// The length word of a binary frame of `len` body bytes.
+export function binaryHeader(len) {
+  const head = Buffer.alloc(4);
+  head.writeUInt32BE(BINARY_FLAG + len);
+  return head;
+}
+
+// Reassembles frames from socket chunks. `next()` yields one parsed JSON object, a BinaryFrame, or null (incomplete).
+// It throws FrameError LIMIT as soon as a header declares more than the current max (`maxFrame` for JSON,
+// `binaryMax` for binary frames, 0 refusing every binary frame), before the body is buffered, so `setMax` and
+// `setBinaryMax` take effect from the very next frame. `pending()` is the bytes of an incomplete frame held.
+export function createDecoder({ maxFrame, binaryMax = 0 }) {
   let max = maxFrame;
+  let binMax = binaryMax;
   let buf = Buffer.alloc(0);
   return {
     setMax(n) { max = n; },
+    setBinaryMax(n) { binMax = n; },
     pending: () => buf.length,
     // The bytes after the last frame taken: what a reader that stops here hands to the next one.
     rest: () => buf,
     push(chunk) { buf = buf.length ? Buffer.concat([buf, chunk]) : Buffer.from(chunk); },
     next() {
       if (buf.length < 4) return null;
-      const len = buf.readUInt32BE(0);
-      if (len > max) throw new FrameError('LIMIT', `a frame of ${len} bytes exceeds ${max}`);
+      const word = buf.readUInt32BE(0);
+      const binary = word >= BINARY_FLAG;
+      const len = binary ? word - BINARY_FLAG : word;
+      if (binary && (binMax === 0 || len > binMax)) throw new FrameError('LIMIT', `a binary frame of ${len} bytes exceeds ${binMax}`);
+      if (!binary && len > max) throw new FrameError('LIMIT', `a frame of ${len} bytes exceeds ${max}`);
       if (len === 0) throw new FrameError('PROTOCOL', 'an empty frame');
       if (buf.length < 4 + len) return null;
       const body = buf.subarray(4, 4 + len);
       buf = buf.subarray(4 + len);
+      if (binary) return new BinaryFrame(body);
       let obj;
       try { obj = JSON.parse(body.toString('utf8')); } catch { throw new FrameError('PROTOCOL', 'a frame is not JSON'); }
       return obj;
@@ -96,13 +118,15 @@ function ids(v) {
 
 // ---- field kinds: the vocabulary wire/spec.json's frame schemas are written in ----
 
-export const HUB_CHUNK_BYTES = H.HUB_CHUNK_BYTES; // raw tunneled bytes a client puts in one `data` frame
-export const HUB_DATA_MAX = Math.ceil((HUB_CHUNK_BYTES * 4) / 3); // base64url chars of one chunk
-export const HUB_FRAME_MAX = H.HUB_FRAME_MAX; // every hub-link frame after `ok`: one `data` at most
+export const HUB_CHUNK_BYTES = H.HUB_CHUNK_BYTES; // raw tunneled bytes at most in one binary `data` frame
+export const HUB_FRAME_MAX = H.HUB_FRAME_MAX; // every JSON hub-link frame after `ok`
+export const HUB_DATA_ID_BYTES = H.HUB_DATA_ID_BYTES; // the u32 stream id a binary `data` body starts with
+export const HUB_BINARY_MAX = HUB_DATA_ID_BYTES + HUB_CHUNK_BYTES; // a `data` body at most: the link's binaryMax
+export const STREAM_ID_MAX = H.STREAM_ID_MAX; // stream ids are 1..STREAM_ID_MAX in every hub-link frame
 export const HUB_CLOSE_REASONS = H.HUB_CLOSE_REASONS;
 
 const ENUMS = { BYE_REASONS, HUB_CLOSE_REASONS, HELLO_KINDS };
-const isStreamId = (v) => Number.isSafeInteger(v) && v > 0;
+const isStreamId = (v) => Number.isSafeInteger(v) && v > 0 && v <= STREAM_ID_MAX;
 const streamId = (parity) => (v) => (isStreamId(v) && (parity === undefined || v % 2 === parity) ? v : undefined);
 const announceBytes = (v) => bytesOf(v, 1, ANNOUNCE_MAX_BYTES, 'an announce');
 
@@ -114,10 +138,9 @@ const KINDS = {
   nonce: { parse: (v) => (typeof v === 'string' && NONCE_RE.test(v) ? v : undefined), message: () => 'hello needs a 64-hex nonce' },
   fp: { parse: (v) => (isFp(v) ? v : undefined), message: (k) => `${k} must be a fingerprint` },
   ids: { parse: (v) => ids(v), transforms: true },
-  streamId: { parse: streamId(), message: () => 's must be a positive integer' },
-  oddStreamId: { parse: streamId(1), message: () => 's must be an odd positive integer' },
-  evenStreamId: { parse: streamId(0), message: () => 's must be an even positive integer' },
-  chunk: { parse: (v) => (typeof v === 'string' && v.length >= 1 && v.length <= HUB_DATA_MAX && B64URL_RE.test(v) ? v : undefined), message: () => `b must be 1–${HUB_DATA_MAX} base64url characters` },
+  streamId: { parse: streamId(), message: () => `s must be an integer 1–${STREAM_ID_MAX}` },
+  oddStreamId: { parse: streamId(1), message: () => `s must be an odd integer 1–${STREAM_ID_MAX}` },
+  evenStreamId: { parse: streamId(0), message: () => `s must be an even integer 2–${STREAM_ID_MAX}` },
   announce: { parse: announceBytes, transforms: true },
   announceOrNull: { parse: (v) => (v === null ? null : announceBytes(v)), transforms: true },
 };
@@ -219,7 +242,8 @@ function checked(obj, [keys, check]) {
 // A hello from a sender of any known kind.
 const GREETING = schemaOf({ ...F.common.hello.fields, kind: { oneOf: 'HELLO_KINDS' } });
 
-// The first frame an outbound connection reads (greeting.js): a v2 `hello` of any known kind, nothing else. Its
+// The first frame an outbound connection reads (greeting.js): a `hello` of HELLO_VERSION and any known kind, nothing
+// else. Its
 // `kind` says whether the far end is an endpoint or a hub. Throws FrameError PROTOCOL otherwise.
 export function parseGreeting(obj) {
   if (!isObj(obj) || obj.t !== 'hello') bad('the first frame is not a hello');
@@ -251,5 +275,29 @@ const CLOSE_BY = Object.fromEntries(Object.entries(H.closeReasonsBy).map(([role,
 export function parseHubFrame(obj, role, phase) {
   if (!isObj(obj) || typeof obj.t !== 'string') bad('a frame is not an object with a string t');
   if (!HUB_PHASES[role]?.[phase]?.includes(obj.t)) bad(`a ${obj.t.slice(0, 20)} frame is not allowed for the ${role} in phase ${phase}`);
+  // `data` is a binary frame (parseHubData); a JSON one is refused like an unknown type.
+  if (obj.t === 'data') bad('data is a binary frame');
   return checked(obj, obj.t === 'close' ? CLOSE_BY[role] : HUB_SCHEMAS[obj.t]);
+}
+
+// A binary hub-link `data` frame: [length word: BINARY_FLAG + 4 + n][u32 big-endian stream id s][n raw bytes], one
+// Buffer. 1 ≤ s ≤ STREAM_ID_MAX, 1 ≤ n ≤ HUB_CHUNK_BYTES (the caller splits).
+export function encodeHubData(s, bytes) {
+  const out = Buffer.allocUnsafe(4 + HUB_DATA_ID_BYTES + bytes.length);
+  out.writeUInt32BE(BINARY_FLAG + HUB_DATA_ID_BYTES + bytes.length, 0);
+  out.writeUInt32BE(s, 4);
+  out.set(bytes, 4 + HUB_DATA_ID_BYTES);
+  return out;
+}
+
+// A binary frame's body received by `role` in `phase`, as hub-link `data`: → {t: 'data', s, b} (`b` the raw bytes).
+// Throws FrameError PROTOCOL where the phase does not list `data`, for a stream id outside 1..STREAM_ID_MAX, or for a
+// payload outside 1..HUB_CHUNK_BYTES.
+export function parseHubData(body, role, phase) {
+  if (!HUB_PHASES[role]?.[phase]?.includes('data')) bad(`a data frame is not allowed for the ${role} in phase ${phase}`);
+  if (body.length <= HUB_DATA_ID_BYTES) bad('a data frame needs a stream id and at least one byte');
+  if (body.length > HUB_BINARY_MAX) bad(`a data frame carries at most ${HUB_CHUNK_BYTES} bytes`);
+  const s = body.readUInt32BE(0);
+  if (s === 0) bad('s must be an integer 1–' + STREAM_ID_MAX);
+  return { t: 'data', s, b: body.subarray(HUB_DATA_ID_BYTES) };
 }
