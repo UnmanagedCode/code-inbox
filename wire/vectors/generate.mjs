@@ -189,6 +189,25 @@ add('an invalid msg (empty body)', envelope(A, { type: 'msg', signer: A.fp, ts: 
 // A record over RECORD_MAX_BYTES is refused before anything is parsed; a stand-in of that size.
 cases.push({ name: 'bytes over RECORD_MAX_BYTES', repeat: { hex: '20', n: RECORD_MAX_BYTES + 1 }, bytes: Buffer.alloc(RECORD_MAX_BYTES + 1, 0x20), want: false });
 
+// Small-order points as R or as the key, valid under the unrestricted verification equation. Node's OpenSSL refuses
+// them (a hub's verifier must agree, whatever OpenSSL it links), so each is pinned: `a` is the key's secret scalar,
+// so S = k·a mod L with k = SHA-512(R || A || message) makes (R = identity, S) satisfy S·B = R + k·A.
+const P25519 = 2n ** 255n - 19n;
+const le = (b) => BigInt(`0x${Buffer.from(b).reverse().toString('hex')}`);
+const leBytes = (n, len) => Buffer.from(n.toString(16).padStart(len * 2, '0'), 'hex').reverse();
+const scalarOf = (key) => { const h = crypto.createHash('sha512').update(key.seed).digest().subarray(0, 32); h[0] &= 248; h[31] &= 127; h[31] |= 64; return le(h); };
+const encodeY = (y) => leBytes(y, 32);
+const forgedWithR = (key, R, payloadObj) => {
+  const payloadBytes = Buffer.from(J(payloadObj), 'utf8');
+  const k = le(crypto.createHash('sha512').update(R).update(key.publicRaw).update(Buffer.concat([DOMAIN, payloadBytes])).digest()) % L;
+  return envelope(key, payloadBytes, { sig: Buffer.concat([R, leBytes((k * scalarOf(key)) % L, 32)]) });
+};
+cases.push({ name: 'an honest key with R = the identity point, S = k·a', bytes: forgedWithR(A, encodeY(1n), announce(A)), want: false });
+cases.push({ name: 'an honest key with R = the identity point in its non-canonical encoding (y = p + 1)', bytes: forgedWithR(A, encodeY(P25519 + 1n), announce(A)), want: false });
+const identityNonCanonical = encodeY(P25519 + 1n);
+const smallOrderNc = { publicRaw: identityNonCanonical, fp: fingerprint(identityNonCanonical), sign: () => Buffer.concat([encodeY(1n), Buffer.alloc(32)]) };
+cases.push({ name: 'the identity point in its non-canonical encoding as the key, signature (identity, 0)', bytes: envelope(smallOrderNc, announce(smallOrderNc)), want: false });
+
 const records = cases.map((c) => {
   const d = decodeRecord(c.bytes);
   const announces = d.ok && d.payload.type === 'announce';
