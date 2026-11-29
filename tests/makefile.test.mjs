@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
@@ -30,9 +33,13 @@ test('make hub defaults to loopback, ignores HOST and PORT, and stops on SIGTERM
   let err = '';
   child.stderr.on('data', (c) => { err += c; });
   const exited = once(child, 'exit');
-  const line = await new Promise((resolve) => {
+  // A start failure (early exit, or no line in time) fails promptly and says why, instead of stalling the run.
+  const line = await new Promise((resolve, reject) => {
     let out = '';
-    child.stdout.on('data', (c) => { out += c; const m = /^code-inbox hub listening on .*$/m.exec(out); if (m) resolve(m[0]); });
+    const timer = setTimeout(() => reject(new Error(`no listening line in time; stdout: ${out}; stderr: ${err}`)), 10000);
+    timer.unref();
+    child.stdout.on('data', (c) => { out += c; const m = /^code-inbox hub listening on .*$/m.exec(out); if (m) { clearTimeout(timer); resolve(m[0]); } });
+    exited.then(([code, signal]) => { clearTimeout(timer); reject(new Error(`make exited (${code} ${signal}) before listening; stderr: ${err}`)); });
   });
   const m = /^code-inbox hub listening on 127\.0\.0\.1:(\d+)$/.exec(line);
   assert.ok(m, line);
@@ -47,7 +54,7 @@ test('make hub defaults to loopback, ignores HOST and PORT, and stops on SIGTERM
 
 // Invariant: HUB_HOST and HUB_PORT, on the command line or in the environment, become hub.js's --host and --port.
 test('HUB_HOST and HUB_PORT map to hub.js flags', opts, () => {
-  const expected = /node hub\.js --host '0\.0\.0\.0' --port '9000'/;
+  const expected = /exec node hub\.js --host '0\.0\.0\.0' --port '9000'/;
   const cli = make(['-n', 'hub', 'HUB_HOST=0.0.0.0', 'HUB_PORT=9000']);
   assert.equal(cli.status, 0, cli.stderr);
   assert.match(cli.stdout, expected);
@@ -60,7 +67,7 @@ test('HUB_HOST and HUB_PORT map to hub.js flags', opts, () => {
 test('unset variables pass no flags', opts, () => {
   const r = make(['-n', 'hub'], { HOST: 'x', PORT: '1' });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /node hub\.js\s*$/m);
+  assert.match(r.stdout, /^exec node hub\.js\s*$/m);
   assert.doesNotMatch(r.stdout, /--host|--port/);
 });
 
@@ -86,4 +93,23 @@ test('make with no target prints help and exits', opts, () => {
   assert.equal(r.status, 0, r.stderr);
   for (const name of ['setup', 'hub', 'install', 'test', 'HUB_HOST', 'HUB_PORT']) assert.match(r.stdout, new RegExp(name));
   assert.doesNotMatch(r.stdout, /listening on/);
+});
+
+// Invariant: `hub` depends on `setup`: with no node on PATH it fails with setup's message, before any exec.
+test('make hub runs setup first', opts, () => {
+  const r = spawnSync(MAKE_PATH, ['-C', ROOT, 'hub'], { env: { PATH: '/nonexistent' }, encoding: 'utf8', timeout: 20000 });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /code-inbox needs the Node version/);
+  assert.equal(make(['-n', 'hub']).stdout.includes('command -v node'), true, 'the dry run includes the setup recipe');
+});
+
+// Invariant: setup compares the running Node with package.json's engines.node and fails, naming both, when it is older.
+test('make setup rejects a Node older than engines.node', opts, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-shim-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'preload.cjs'), "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '18.0.0' } });\n");
+  fs.writeFileSync(path.join(dir, 'node'), `#!/bin/sh\nexec '${process.execPath}' -r '${path.join(dir, 'preload.cjs')}' "$@"\n`, { mode: 0o755 });
+  const r = make(['setup'], { PATH: `${dir}:${process.env.PATH}` });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /needs Node >=\d+, found v18\.0\.0/);
 });
