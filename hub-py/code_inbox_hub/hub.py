@@ -50,6 +50,7 @@ class _Hub:
         self.dropped = 0
         self.server = None
         self.bound = None
+        self.loop = None  # the loop `listen()` ran on: `close()` may be called from outside it
 
     # ---- the roster ----
     # Each link owes the roster entries in its `dirty` set: one frame per fp, built from the current state when it is
@@ -82,7 +83,7 @@ class _Hub:
         if link.pump_armed or not link.dirty:
             return
         link.pump_armed = True
-        asyncio.get_running_loop().call_soon(self.pump, link)
+        self.loop.call_soon(self.pump, link)
 
     def mark_dirty(self, fps, except_link):
         for link in self.ready_links():
@@ -230,6 +231,7 @@ class _Hub:
     # ---- the public surface ----
 
     async def listen(self):
+        self.loop = asyncio.get_running_loop()
         srv = self.create_server(self.accept)
         self.server = srv
         await srv.listen(self.port, self.host)

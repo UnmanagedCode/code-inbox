@@ -95,7 +95,8 @@ def run():
     if cfg is None:
         sys.exit(2)
     # An explicit selector loop: the hub drives sockets through add_reader / add_writer.
-    code = asyncio.run(main(*cfg), loop_factory=asyncio.SelectorEventLoop)
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        code = runner.run(main(*cfg))
     sys.exit(code)
 
 

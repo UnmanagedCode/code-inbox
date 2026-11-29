@@ -37,6 +37,7 @@ test: ## npm test (after make install)
 
 setup-py: ## Create hub-py/.venv and install the Python hub into it (needs python3 with venv, and network for pip)
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo '$(PYTHON) not found: the Python hub needs the Python version in hub-py/pyproject.toml (requires-python)' >&2; exit 1; }
+	@$(PYTHON) -c 'import re,sys;m=re.search(r"requires-python\s*=\s*\"(?:>=)(\d+)\.(\d+)\"",open("hub-py/pyproject.toml").read());m or sys.exit("unsupported requires-python form in hub-py/pyproject.toml");n=(int(m[1]),int(m[2]));sys.version_info[:2]>=n or sys.exit("the Python hub needs Python >=%d.%d, found %d.%d (set PYTHON=)"%(n+sys.version_info[:2]))'
 	@test -x $(HUB_PY_VENV)/bin/python || $(PYTHON) -m venv $(HUB_PY_VENV) || { echo "could not create $(HUB_PY_VENV): install your distro's venv package (Debian/Ubuntu: python3-venv)" >&2; rm -rf $(HUB_PY_VENV); exit 1; }
 	$(HUB_PY_VENV)/bin/pip install -e hub-py
 

@@ -6,15 +6,15 @@ A second implementation of the hub ([hub.md](hub.md)) in Python: the same wire p
 
 | | |
 |---|---|
-| Setup | `make setup-py`: creates `hub-py/.venv` (needs `python3` with the venv module; Debian/Ubuntu: `python3-venv`) and runs `pip install -e hub-py` (needs network for `cryptography`) |
+| Setup | `make setup-py`: creates `hub-py/.venv` (needs `python3` with the venv module; Debian/Ubuntu: `python3-venv`) and runs `pip install -e hub-py` (needs network for `cryptography`). It first checks the interpreter (`PYTHON`, default `python3`) against `requires-python` in `pyproject.toml` and stops with both versions named when it is older; only the `>=X.Y` form is read |
 | Run | `make hub-py [HUB_HOST=H] [HUB_PORT=P]`, or `hub-py/.venv/bin/python -m code_inbox_hub [--host HOST] [--port PORT]`. `make hub-py` without the venv exits 1 with "run make setup-py" |
 | Flags, defaults, refusals, output, signals, exit codes | Exactly `hub.js`'s ([hub.md → Running the hub](hub.md#running-the-hub)); pinned by `wire/vectors/cli.json` against both CLIs. The usage text's first line names `python -m code_inbox_hub`. The argument parser is hand-written to mirror `util.parseArgs` in strict mode (no abbreviations, no short options, no positionals; `argparse` allows all three) |
 | Listen failure | Message on stderr, exit 1 (as Node's unhandled rejection) |
-| Platforms | Linux and macOS. The CLI uses `asyncio.SelectorEventLoop` and `signal.signal` + `call_soon_threadsafe` |
+| Platforms | Linux and macOS. The CLI runs on `asyncio.Runner(loop_factory=asyncio.SelectorEventLoop)` and `signal.signal` + `call_soon_threadsafe` |
 
 ## Packaging
 
-- `hub-py/pyproject.toml` is the single source for the minimum Python (`requires-python`) and the one dependency (`cryptography`, for Ed25519). The Makefile repeats neither.
+- `hub-py/pyproject.toml` is the single source for the minimum Python (`requires-python`) and the one dependency (`cryptography`, for Ed25519). The Makefile reads the minimum from it and repeats neither.
 - `code_inbox_hub/wire.py` finds `wire/spec.json` relative to its own file, so the package runs from a checkout (the editable install), not from a wheel. `hub-py/tests/` is not packaged.
 - `hub-py/.venv/`, `__pycache__/` and `*.egg-info/` are git-ignored.
 
@@ -31,7 +31,7 @@ A second implementation of the hub ([hub.md](hub.md)) in Python: the same wire p
 | `addr.py` | `isHost`, `isLoopbackHost`, `validateHubListen` | IP literals follow Node's `net.isIP` (an IPv6 zone id allowed); loopback is explicit (127/8, `::1`, `::ffff:127/104`), never `ipaddress.is_loopback` |
 | `netio.py` | the subset of `net.Socket` / `net.Server` the hub uses | See [Write path](#write-path-netiolinksocket) |
 | `hubconn.py` | `createHubConn`, hub role | Same phases, deadlines and `onData` loop; teardown runs synchronously inside `close()` / `destroy()`. A `FrameError` closes the link with its code, any other exception destroys it; nothing is logged per connection |
-| `hub.py` | `createHub`, `HUB_LIMITS` | `create_hub(host, port, limits, create_server)` → `listen()` (async), `close()`, `stats()`. `limits` keys are Node's `HUB_LIMITS` names (camelCase); an unknown key raises. `stats()` has the same keys as Node's |
+| `hub.py` | `createHub`, `HUB_LIMITS` | `create_hub(host, port, limits, create_server)` → `listen()` (async), `close()` (callable from outside the loop, as in Node), `stats()`. `limits` keys are Node's `HUB_LIMITS` names (camelCase); an unknown key raises. `stats()` has the same keys as Node's |
 | `__main__.py` | `hub.js` | Thin wiring |
 
 ## Write path (`netio.LinkSocket`)
@@ -66,6 +66,7 @@ The wire format is defined by what Node accepts; `jsjson.py` and the readers abo
 | File | Pins |
 |---|---|
 | `hub-py/tests/test_vectors.py` | every shared vector against the Python modules (a records vector asserts only `announce`) |
+| `hub-py/tests/test_hub_close.py` | `close()` with registered links from synchronous code: every link hears `bye STOP` and none is left |
 | `hub-py/tests/test_netio.py` | `LinkSocket` over a `socketpair`: callback order, deferral and full-length counting of partial sends, cork/uncork, destroy firing pending callbacks, `destroy_soon` flushing, EOF |
 | `tests/hub.test.mjs` | every hub-server invariant on both hubs, as two subtests (`node`, `py`) per title |
 | `tests/pyhubCli.test.mjs` | `wire/vectors/cli.json` and the listening line, stderr, warning, signals and a real registration, against both CLIs |

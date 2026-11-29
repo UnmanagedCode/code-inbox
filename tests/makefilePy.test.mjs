@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The Python hub's Makefile targets, driven with real `make` in a scrubbed environment (never the network: setup-py is
@@ -52,4 +55,18 @@ test('make help lists setup-py, hub-py and test-py', opts, () => {
   const r = make(['help']);
   assert.equal(r.status, 0, r.stderr);
   for (const name of ['setup-py', 'hub-py', 'test-py']) assert.match(r.stdout, new RegExp(`^  ${name} `, 'm'));
+});
+
+// Invariant: setup-py reads the minimum Python from hub-py/pyproject.toml's requires-python and stops early, naming
+// the versions, when the interpreter is older (a copy of the Makefile beside a pyproject that asks for more).
+test('setup-py refuses a Python older than requires-python', opts, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-py-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'hub-py'));
+  fs.copyFileSync(path.join(ROOT, 'Makefile'), path.join(dir, 'Makefile'));
+  fs.writeFileSync(path.join(dir, 'hub-py', 'pyproject.toml'), '[project]\nrequires-python = ">=99.0"\n');
+  const r = spawnSync('make', ['-C', dir, 'setup-py'], { env: scrub(), encoding: 'utf8', timeout: 20000 });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /needs Python >=99\.0, found \d+\.\d+/);
+  assert.equal(fs.existsSync(path.join(dir, 'hub-py', '.venv')), false, 'nothing was created');
 });

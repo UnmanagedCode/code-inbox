@@ -66,5 +66,6 @@ if __name__ == '__main__':
     ap.add_argument('--port', type=int, default=0)
     ap.add_argument('--limits', default='{}')
     args = ap.parse_args()
-    asyncio.run(main(args.port, json.loads(args.limits)), loop_factory=asyncio.SelectorEventLoop)
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(main(args.port, json.loads(args.limits)))
     sys.exit(0)
