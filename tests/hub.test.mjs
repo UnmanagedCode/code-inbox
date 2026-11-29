@@ -13,7 +13,8 @@ import { routeKey } from '../src/transport/index.js';
 import { TCP_REDIAL_MAX_MS, TCP_REDIAL_MIN_MS } from '../src/transport/endpoint.js';
 import { createNetworkEndpoint } from '../src/transport/network.js';
 import { fakeClock, silentLog, tmpDir } from './helpers.mjs';
-import { lyingHub, rawHubLink, startHub, tunnelPeer } from './hubHelpers.mjs';
+import { eachHub } from './hubImpls.mjs';
+import { lyingHub, rawHubLink, tunnelPeer } from './hubHelpers.mjs';
 import { netNode } from './netHelpers.mjs';
 import { helloFrame, memCursors, personal, rawConnect, settle, stubSink, stubView, waitFor } from './tcpHelpers.mjs';
 
@@ -40,8 +41,8 @@ const connected = (node) => hubRow(node)?.state === 'up';
 
 // Invariant: the hub routes only by proven fingerprint: a stream reaches the one link that registered its target,
 // nobody else hears of it, and an open to an unregistered fp or to the opener's own is ABSENT.
-test('the hub routes a stream only to the link that proved its target', async (t) => {
-  const { hub, port } = await startHub(t);
+eachHub('the hub routes a stream only to the link that proved its target', async (t, impl) => {
+  const { hub, port } = await impl.start(t);
   const [a, b, c] = [await newIdentity(), await newIdentity(), await newIdentity()];
   const A = await rawHubLink(port, [a]);
   const B = await rawHubLink(port, [b]);
@@ -61,13 +62,13 @@ test('the hub routes a stream only to the link that proved its target', async (t
   A.send({ t: 'ping' });
   await A.nextOf('pong');
   assert.deepEqual(C.frames.map((f) => f.t).filter((x) => !['ping', 'peer'].includes(x)), ['hello', 'ok']);
-  assert.equal(hub.stats().streams, 1);
+  assert.equal((await hub.stats()).streams, 1);
 });
 
 // Invariant: an unauthenticated connection can make the hub write only its `hello`: no stream, no announce, no
 // registered fingerprint, no roster, and a bad proof ends it with PROOF.
-test('an unregistered connection can open no stream, announce nothing and receive no roster', async (t) => {
-  const { hub, port } = await startHub(t);
+eachHub('an unregistered connection can open no stream, announce nothing and receive no roster', async (t, impl) => {
+  const { hub, port } = await impl.start(t);
   const b = await newIdentity();
   const B = await rawHubLink(port, [b]);
   closeAll(t, B);
@@ -83,15 +84,15 @@ test('an unregistered connection can open no stream, announce nothing and receiv
     await raw.whenClosed;
     assert.deepEqual(raw.frames.map((f) => [f.t, f.reason]), [['hello', undefined], ['bye', reason]], frame.t);
   }
-  assert.equal(hub.stats().handshakeFailures, 3);
+  assert.equal((await hub.stats()).handshakeFailures, 3);
   assert.deepEqual(B.frames.map((f) => f.t).filter((x) => x !== 'ping'), ['hello', 'ok']);
-  assert.equal(hub.stats().announces, 0);
+  assert.equal((await hub.stats()).announces, 0);
 });
 
 // Invariant: a registration proof is bound to both nonces and the role `hub`: it fails on any other connection, a
 // proof of another role fails as a registration, and a hub proof relayed as a TCP dial proof is refused.
-test('a registration proof from another connection or role is refused, and a hub proof is no TCP dial proof', async (t) => {
-  const { port } = await startHub(t);
+eachHub('a registration proof from another connection or role is refused, and a hub proof is no TCP dial proof', async (t, impl) => {
+  const { port } = await impl.start(t);
   const victim = await newIdentity();
   const first = await rawHubLink(port, [victim]);
   closeAll(t, first);
@@ -127,8 +128,8 @@ test('a registration proof from another connection or role is refused, and a hub
 
 // Invariant: newest registration wins: the older link is told DUPLICATE, its streams close GONE at their peers, the
 // roster keeps the fp present (no `gone`), and new opens reach the new link.
-test('a second link proving the same fingerprint replaces the first', async (t) => {
-  const { hub, port } = await startHub(t);
+eachHub('a second link proving the same fingerprint replaces the first', async (t, impl) => {
+  const { hub, port } = await impl.start(t);
   const [a, b] = [await newIdentity(), await newIdentity()];
   const A = await rawHubLink(port, [a]);
   const B = await rawHubLink(port, [b]);
@@ -145,14 +146,14 @@ test('a second link proving the same fingerprint replaces the first', async (t) 
   assert.deepEqual(of(A.frames, 'gone'), []);
   A.send({ t: 'open', s: 3, to: b.fp });
   assert.equal((await B2.nextOf('incoming')).t, 'incoming');
-  assert.deepEqual([hub.stats().links, hub.stats().fps], [2, 2]);
+  assert.deepEqual([(await hub.stats()).links, (await hub.stats()).fps], [2, 2]);
 });
 
 // Invariant: a client pushed off by a duplicate registration (a copied identity) stops: no reconnect however long
 // the clock runs, and the page shows HUB_DUPLICATE.
-test('a hub client replaced by a duplicate stops reconnecting and shows HUB_DUPLICATE', async (t) => {
+eachHub('a hub client replaced by a duplicate stops reconnecting and shows HUB_DUPLICATE', async (t, impl) => {
   const clock = fakeClock();
-  const { hub, port, addr } = await startHub(t);
+  const { hub, port, addr } = await impl.start(t);
   const alice = await hubNode('alice', addr, { schedule: clock.schedule, now: clock.now });
   closeAll(t, alice);
   await waitFor(() => connected(alice), 'alice registered');
@@ -160,7 +161,7 @@ test('a hub client replaced by a duplicate stops reconnecting and shows HUB_DUPL
   closeAll(t, copy);
   await waitFor(() => hubRow(alice).error?.code === 'HUB_DUPLICATE', 'HUB_DUPLICATE');
   for (let i = 0; i < 10; i += 1) { clock.advance(TCP_REDIAL_MAX_MS); await alice.engine.sync(); await sleep(5); }
-  assert.equal(hub.stats().links, 1);
+  assert.equal((await hub.stats()).links, 1);
   assert.equal(hubRow(alice).state, 'stopped');
   assert.equal(alice.engine.state().transport.connections[0].error.code, 'HUB_DUPLICATE');
   assert.equal(copy.closed, false);
@@ -169,16 +170,16 @@ test('a hub client replaced by a duplicate stops reconnecting and shows HUB_DUPL
 // Invariant (conductor note 2): a client that re-registers on its own (an identity detached from a shared
 // endpoint, or a second one attached) is never stopped as a duplicate of itself: only the current link may record
 // HUB_DUPLICATE.
-test('a client that re-registers its own identities is not stopped as its own duplicate', async (t) => {
-  const { hub, port, addr } = await startHub(t);
+eachHub('a client that re-registers its own identities is not stopped as its own duplicate', async (t, impl) => {
+  const { hub, port, addr } = await impl.start(t);
   const endpoint = createNetworkEndpoint({ connections: [addr], syncMs: 3_600_000, log: silentLog });
   const alice = await hubNode('alice', addr, { endpoint });
   const carol = await hubNode('carol', addr, { endpoint });
   t.after(async () => { await alice.close(); await carol.close(); endpoint.close(); });
-  await waitFor(() => hub.stats().fps === 2 && connected(alice), 'both identities on one link');
-  assert.equal(hub.stats().links, 1);
+  await waitFor(async () => (await hub.stats()).fps === 2 && connected(alice), 'both identities on one link');
+  assert.equal((await hub.stats()).links, 1);
   await carol.close();
-  await waitFor(() => hub.stats().fps === 1 && hub.stats().links === 1 && connected(alice), 'alice re-registered alone');
+  await waitFor(async () => (await hub.stats()).fps === 1 && (await hub.stats()).links === 1 && connected(alice), 'alice re-registered alone');
   await sleep(50);
   assert.equal(connected(alice), true);
   assert.equal(hubRow(alice).error, null);
@@ -191,40 +192,40 @@ test('a client that re-registers its own identities is not stopped as its own du
 
 // Invariant (review C2): a connection the client has left never arms a reconnect: after re-registering on a detach,
 // or after close() with a binding still attached, the redial delay passes with exactly the links expected.
-test('a link the client left arms no reconnect', async (t) => {
+eachHub('a link the client left arms no reconnect', async (t, impl) => {
   const clock = fakeClock();
-  const { hub, addr } = await startHub(t);
+  const { hub, addr } = await impl.start(t);
   const shared = createNetworkEndpoint({ connections: [addr], syncMs: 3_600_000, log: silentLog, schedule: clock.schedule, now: clock.now });
   const alice = await hubNode('alice', addr, { endpoint: shared, schedule: clock.schedule, now: clock.now });
   const carol = await hubNode('carol', addr, { endpoint: shared, schedule: clock.schedule, now: clock.now });
   t.after(async () => { await alice.close(); await carol.close(); shared.close(); });
-  await waitFor(() => hub.stats().fps === 2 && connected(alice), 'both identities on one link');
+  await waitFor(async () => (await hub.stats()).fps === 2 && connected(alice), 'both identities on one link');
   await carol.close();
-  await waitFor(() => hub.stats().fps === 1 && hub.stats().links === 1 && connected(alice), 'alice re-registered alone');
+  await waitFor(async () => (await hub.stats()).fps === 1 && (await hub.stats()).links === 1 && connected(alice), 'alice re-registered alone');
   clock.advance(2 * TCP_REDIAL_MIN_MS);
   await sleep(50);
-  assert.deepEqual([hub.stats().links, connected(alice), hubRow(alice).error], [1, true, null]);
+  assert.deepEqual([(await hub.stats()).links, connected(alice), hubRow(alice).error], [1, true, null]);
 
   const own = createNetworkEndpoint({ connections: [addr], syncMs: 3_600_000, log: silentLog, schedule: clock.schedule, now: clock.now });
   const bob = await hubNode('bob', addr, { endpoint: own, schedule: clock.schedule, now: clock.now });
   closeAll(t, bob);
-  await waitFor(() => connected(bob) && hub.stats().links === 2, 'bob registered');
+  await waitFor(async () => connected(bob) && (await hub.stats()).links === 2, 'bob registered');
   own.close(); // the binding stays attached
-  await waitFor(() => hub.stats().links === 1, 'bob\'s link to go');
+  await waitFor(async () => (await hub.stats()).links === 1, 'bob\'s link to go');
   clock.advance(2 * TCP_REDIAL_MIN_MS);
   await sleep(50);
-  assert.equal(hub.stats().links, 1);
+  assert.equal((await hub.stats()).links, 1);
 });
 
 // Invariant (review C1): detaching an identity re-registers the rest even after HUB_DUPLICATE stopped the link: a
 // copy of the detached identity no longer conflicts, so the client comes back.
-test('detaching the duplicated identity brings a stopped client back', async (t) => {
-  const { hub, port, addr } = await startHub(t);
+eachHub('detaching the duplicated identity brings a stopped client back', async (t, impl) => {
+  const { hub, port, addr } = await impl.start(t);
   const shared = createNetworkEndpoint({ connections: [addr], syncMs: 3_600_000, log: silentLog });
   const alice = await hubNode('alice', addr, { endpoint: shared });
   const carol = await hubNode('carol', addr, { endpoint: shared });
   t.after(async () => { await alice.close(); await carol.close(); shared.close(); });
-  await waitFor(() => hub.stats().fps === 2 && connected(alice), 'both identities on one link');
+  await waitFor(async () => (await hub.stats()).fps === 2 && connected(alice), 'both identities on one link');
   const copy = await rawHubLink(port, [carol.identity]);
   closeAll(t, copy);
   await waitFor(() => hubRow(alice).error?.code === 'HUB_DUPLICATE', 'HUB_DUPLICATE');
@@ -232,7 +233,7 @@ test('detaching the duplicated identity brings a stopped client back', async (t)
   await waitFor(() => connected(alice), 'alice back on the hub');
   assert.equal(hubRow(alice).error, null);
   assert.equal(copy.closed, false);
-  assert.equal(hub.stats().fps, 2);
+  assert.equal((await hub.stats()).fps, 2);
 });
 
 // Invariant (review C4): a hub that refuses the registration proof shows HUB_REFUSED, and the client keeps trying
@@ -328,8 +329,8 @@ test('hub presence never fires peerOnline', async (t) => {
 
 // Invariant: the hub stores nothing: a record for an offline peer waits in the sender's outbox and goes out when
 // the peer's session through the hub becomes ready.
-test('an offline peer gets the record from the outbox when it comes back through the hub', async (t) => {
-  const { addr } = await startHub(t);
+eachHub('an offline peer gets the record from the outbox when it comes back through the hub', async (t, impl) => {
+  const { addr } = await impl.start(t);
   const alice = await hubNode('alice', addr);
   let bob = await hubNode('bob', addr);
   t.after(async () => { await alice.close(); await bob.close(); });
@@ -349,8 +350,8 @@ test('an offline peer gets the record from the outbox when it comes back through
 
 // Invariant: many clients share one hub, and members reach each other through it: co-members are contacts, and the
 // roster says where they are.
-test('many clients on one hub exchange a shared inbox', async (t) => {
-  const { hub, addr } = await startHub(t);
+eachHub('many clients on one hub exchange a shared inbox', async (t, impl) => {
+  const { hub, addr } = await impl.start(t);
   const owner = await hubNode('owner', addr);
   const members = [];
   for (let i = 0; i < 6; i += 1) members.push(await hubNode(`m${i}`, addr));
@@ -367,14 +368,14 @@ test('many clients on one hub exchange a shared inbox', async (t) => {
   await settle(all, 3);
   const expected = members.map((m) => `from ${m.name}`).sort();
   for (const n of all) assert.deepEqual(n.engine.messages(team).map((x) => x.body).sort(), expected, n.name);
-  assert.equal(hub.stats().links, 7);
+  assert.equal((await hub.stats()).links, 7);
 });
 
 // Invariant: least disclosure binds peers end to end through the hub: a stranger's pull is answered only for what
 // it may read (denials carry no head), alice's pull names only routes the stranger could serve, and no frame asks
 // about anyone else (a whois closes the session).
-test('least disclosure holds through the hub', async (t) => {
-  const { port, addr } = await startHub(t);
+eachHub('least disclosure holds through the hub', async (t, impl) => {
+  const { port, addr } = await impl.start(t);
   const alice = await hubNode('alice', addr);
   const bob = await hubNode('bob', addr);
   t.after(async () => { await alice.close(); await bob.close(); });
@@ -429,8 +430,8 @@ test('a client sends a hub only its registration, its own announces and stream f
 
 // Invariant (A1 D13): a newcomer is told every fp registered on other links with its announce, and every other link
 // is told the newcomer's fps, then its announce once given.
-test('the hub sends a newcomer every registered announce and every other link the newcomer\'s', async (t) => {
-  const { hub, port } = await startHub(t);
+eachHub('the hub sends a newcomer every registered announce and every other link the newcomer\'s', async (t, impl) => {
+  const { hub, port } = await impl.start(t);
   const [a, b, c] = [await newIdentity(), await newIdentity(), await newIdentity()];
   const A = await rawHubLink(port, [a]);
   A.send({ t: 'announce', rec: b64(announceOf(a, 'alice')) });
@@ -447,7 +448,7 @@ test('the hub sends a newcomer every registered announce and every other link th
   assert.deepEqual([decodeRecordOf(peerOf(C, a.fp).rec).name, decodeRecordOf(peerOf(C, b.fp).rec).name], ['alice', 'bob']);
   assert.deepEqual(peerOf(A, c.fp), { t: 'peer', fp: c.fp, rec: null });
   assert.equal(of(C.frames, 'peer').some((f) => f.fp === c.fp), false);
-  assert.deepEqual([hub.stats().announces, hub.stats().rosterPending], [2, 0]);
+  assert.deepEqual([(await hub.stats()).announces, (await hub.stats()).rosterPending], [2, 0]);
   // An announce must be signed by an fp the link registered.
   A.send({ t: 'announce', rec: b64(announceOf(c)) });
   await A.whenClosed;
@@ -456,8 +457,8 @@ test('the hub sends a newcomer every registered announce and every other link th
 
 // Invariant (A1 D13): a link that closes is reported gone for the fps it still held; a fp re-registered on another
 // link is never reported gone, only present again.
-test('a closed link\'s fingerprints are reported gone; a re-registered one is not', async (t) => {
-  const { port } = await startHub(t);
+eachHub('a closed link\'s fingerprints are reported gone; a re-registered one is not', async (t, impl) => {
+  const { port } = await impl.start(t);
   const [a, b, c] = [await newIdentity(), await newIdentity(), await newIdentity()];
   const A = await rawHubLink(port, [a]);
   const B = await rawHubLink(port, [b, c]);
@@ -473,15 +474,13 @@ test('a closed link\'s fingerprints are reported gone; a re-registered one is no
 
 // Invariant (A1 D13, realistic availability): roster entries that do not fit a link that is not reading wait, never
 // dropped: once it reads again it gets every fp's latest state, coalesced, and keeps its link.
-test('a slow reader receives the roster late and coalesced, never loses an entry, and keeps its link', async (t) => {
-  const accepted = [];
-  const createServer = (onConn) => net.createServer((s) => { accepted.push(s); onConn(s); });
+eachHub('a slow reader receives the roster late and coalesced, never loses an entry, and keeps its link', async (t, impl) => {
   const limits = { maxStreams: 1, writeBufferMax: 1024, controlBufferMax: 1024 };
-  const { hub, port } = await startHub(t, { limits, createServer });
+  const { hub, port, accepted } = await impl.start(t, { limits });
   const r = await newIdentity();
   const R = await rawHubLink(port, [r]);
   closeAll(t, R);
-  accepted[0].cork();
+  await accepted[0].cork();
   const ids = [];
   for (let i = 0; i < 8; i += 1) ids.push(await newIdentity());
   const links = [];
@@ -493,11 +492,11 @@ test('a slow reader receives the roster late and coalesced, never loses an entry
   closeAll(t, ...links);
   // Half of them leave again.
   for (const L of links.slice(0, 4)) L.destroy();
-  await waitFor(() => hub.stats().links === 5, 'four links gone');
-  await waitFor(() => hub.stats().rosterPending > 0, 'entries waiting for the corked link');
-  assert.ok(accepted[0].writableLength <= limits.maxStreams * limits.writeBufferMax + limits.controlBufferMax);
-  assert.equal(hub.stats().dropped, 0);
-  accepted[0].uncork();
+  await waitFor(async () => (await hub.stats()).links === 5, 'four links gone');
+  await waitFor(async () => (await hub.stats()).rosterPending > 0, 'entries waiting for the corked link');
+  assert.ok((await accepted[0].writableLength()) <= limits.maxStreams * limits.writeBufferMax + limits.controlBufferMax);
+  assert.equal((await hub.stats()).dropped, 0);
+  await accepted[0].uncork();
   const latest = () => {
     const state = new Map();
     for (const f of R.frames) if (f.t === 'peer' || f.t === 'gone') state.set(f.fp, f);
@@ -509,7 +508,7 @@ test('a slow reader receives the roster late and coalesced, never loses an entry
       && ids.slice(0, 4).every((id) => !st.has(id.fp) || st.get(id.fp).t === 'gone');
   }, 'the final roster', 5000);
   assert.equal(R.closed, false);
-  assert.equal(hub.stats().rosterPending, 0);
+  assert.equal((await hub.stats()).rosterPending, 0);
 });
 
 // Invariant: a client shows only announces that verify as the fp the roster names (the kept signature check).
@@ -535,8 +534,8 @@ test('a forwarded announce whose signature fails is not shown', async (t) => {
 
 // Invariant: framing on the hub's open port: size limits per phase are checked from the header, deadlines close
 // stalled connections, and every schema violation ends the link with PROTOCOL.
-test('hub framing limits close a link', async (t) => {
-  const { hub, port } = await startHub(t, { limits: { handshakeMs: 200, frameMs: 100 } });
+eachHub('hub framing limits close a link', async (t, impl) => {
+  const { hub, port } = await impl.start(t, { limits: { handshakeMs: 200, frameMs: 100 } });
   const a = await newIdentity();
   const before = await rawHubLink(port, [], { register: false });
   closeAll(t, before);
@@ -582,16 +581,14 @@ test('hub framing limits close a link', async (t) => {
   re.send({ t: 'open', s: 1, to: b.fp });
   await re.whenClosed;
   assert.deepEqual(re.frames.at(-1), { t: 'bye', reason: 'PROTOCOL' });
-  assert.equal(hub.stats().links, 1);
+  assert.equal((await hub.stats()).links, 1);
 });
 
 // Invariant: per-client caps: links beyond maxLinks or maxHandshaking are destroyed at accept, opens beyond
 // maxStreams (the opener's or the target's) get LIMIT, and a receiver that does not keep up loses only the stream,
 // never its link.
-test('hub connection and stream caps hold and a flooded receiver keeps its link', async (t) => {
-  const accepted = [];
-  const createServer = (onConn) => net.createServer((s) => { accepted.push(s); onConn(s); });
-  const { hub, port } = await startHub(t, { limits: { maxLinks: 4, maxHandshaking: 1, maxStreams: 2, writeBufferMax: 4096 }, createServer });
+eachHub('hub connection and stream caps hold and a flooded receiver keeps its link', async (t, impl) => {
+  const { hub, port, accepted } = await impl.start(t, { limits: { maxLinks: 4, maxHandshaking: 1, maxStreams: 2, writeBufferMax: 4096 } });
   const [r, s, c] = [await newIdentity(), await newIdentity(), await newIdentity()];
   const R = await rawHubLink(port, [r]);
   const S = await rawHubLink(port, [s]);
@@ -602,7 +599,7 @@ test('hub connection and stream caps hold and a flooded receiver keeps its link'
   await refused.whenClosed;
   assert.deepEqual(refused.frames, []);
   handshaking.destroy();
-  await waitFor(() => hub.stats().links === 2, 'the handshaking link to go');
+  await waitFor(async () => (await hub.stats()).links === 2, 'the handshaking link to go');
   const C = await rawHubLink(port, [c]);
   closeAll(t, C);
   const extra = await rawHubLink(port, [], { register: false });
@@ -621,11 +618,11 @@ test('hub connection and stream caps hold and a flooded receiver keeps its link'
   const toR = await R.nextOf('incoming');
   await R.nextOf('incoming');
   // R stops reading: the hub's writes to it stay buffered. One stream pushed past the cap is closed on both ends.
-  accepted[0].cork();
+  await accepted[0].cork();
   const chunk = 'A'.repeat(1500);
   for (let i = 0; i < 4; i += 1) S.send({ t: 'data', s: 1, b: chunk });
   assert.deepEqual(await S.nextOf('close'), { t: 'close', s: 1, reason: 'LIMIT' });
-  accepted[0].uncork();
+  await accepted[0].uncork();
   await waitFor(() => R.frames.some((f) => f.t === 'close' && f.s === toR.s), 'the close at R');
   assert.deepEqual(R.frames.find((f) => f.t === 'close'), { t: 'close', s: toR.s, reason: 'LIMIT' });
   R.send({ t: 'ping' });
@@ -635,10 +632,8 @@ test('hub connection and stream caps hold and a flooded receiver keeps its link'
 
 // Invariant (conductor note 1, hub side): what the hub holds toward a receiver is capped per stream, so a stream
 // near its cap never closes another stream to the same receiver.
-test('a slow receiver loses only the stream over its own cap', async (t) => {
-  const accepted = [];
-  const createServer = (onConn) => net.createServer((s) => { accepted.push(s); onConn(s); });
-  const { port } = await startHub(t, { limits: { writeBufferMax: 8192 }, createServer });
+eachHub('a slow receiver loses only the stream over its own cap', async (t, impl) => {
+  const { port, accepted } = await impl.start(t, { limits: { writeBufferMax: 8192 } });
   const [r, s1, s2] = [await newIdentity(), await newIdentity(), await newIdentity()];
   const R = await rawHubLink(port, [r]);
   const S1 = await rawHubLink(port, [s1]);
@@ -648,7 +643,7 @@ test('a slow receiver loses only the stream over its own cap', async (t) => {
   S2.send({ t: 'open', s: 1, to: r.fp });
   await R.nextOf('incoming');
   await R.nextOf('incoming');
-  accepted[0].cork();
+  await accepted[0].cork();
   const chunk = 'B'.repeat(3000);
   for (let i = 0; i < 2; i += 1) S1.send({ t: 'data', s: 1, b: chunk });
   S1.send({ t: 'ping' });
@@ -656,7 +651,7 @@ test('a slow receiver loses only the stream over its own cap', async (t) => {
   for (let i = 0; i < 2; i += 1) S2.send({ t: 'data', s: 1, b: chunk });
   S2.send({ t: 'ping' });
   await S2.nextOf('pong');
-  accepted[0].uncork();
+  await accepted[0].uncork();
   await waitFor(() => of(R.frames, 'data').length === 4, 'all four chunks at R');
   assert.deepEqual([...of(S1.frames, 'close'), ...of(S2.frames, 'close'), ...of(R.frames, 'close')], []);
 });
@@ -664,16 +659,14 @@ test('a slow receiver loses only the stream over its own cap', async (t) => {
 // Invariant (review S1): stream caps never cost the receiver its link. A sender that fills every stream it may open
 // to a receiver that does not read, then keeps opening and filling, gets only LIMIT closes; the hub holds at most
 // its stated per-link bound toward the receiver, which keeps its link and reads everything once it reads again.
-test('filling every stream to a non-reading receiver closes streams, never its link', async (t) => {
-  const accepted = [];
-  const createServer = (onConn) => net.createServer((s) => { accepted.push(s); onConn(s); });
+eachHub('filling every stream to a non-reading receiver closes streams, never its link', async (t, impl) => {
   const limits = { maxStreams: 4, writeBufferMax: 8192, controlBufferMax: 4096 };
-  const { hub, port } = await startHub(t, { limits, createServer });
+  const { hub, port, accepted } = await impl.start(t, { limits });
   const [r, a] = [await newIdentity(), await newIdentity()];
   const R = await rawHubLink(port, [r]);
   const A = await rawHubLink(port, [a]);
   closeAll(t, R, A);
-  accepted[0].cork();
+  await accepted[0].cork();
   const chunk = 'C'.repeat(2500);
   let s = 1;
   for (let round = 0; round < 3; round += 1) {
@@ -684,10 +677,10 @@ test('filling every stream to a non-reading receiver closes streams, never its l
     await A.nextOf('pong');
     await waitFor(() => opened.every((x) => A.frames.some((f) => f.t === 'close' && f.s === x)), `round ${round}: every stream closed`);
     for (const x of opened) assert.equal(A.frames.find((f) => f.t === 'close' && f.s === x).reason, 'LIMIT');
-    assert.ok(accepted[0].writableLength <= limits.maxStreams * limits.writeBufferMax + limits.controlBufferMax, `round ${round}: ${accepted[0].writableLength} bytes held`);
+    assert.ok((await accepted[0].writableLength()) <= limits.maxStreams * limits.writeBufferMax + limits.controlBufferMax, `round ${round}: ${(await accepted[0].writableLength())} bytes held`);
   }
-  assert.equal(hub.stats().links, 2);
-  accepted[0].uncork();
+  assert.equal((await hub.stats()).links, 2);
+  await accepted[0].uncork();
   R.send({ t: 'ping' });
   await R.nextOf('pong');
   assert.equal(R.closed, false);
@@ -696,11 +689,9 @@ test('filling every stream to a non-reading receiver closes streams, never its l
 
 // Invariant (review R1): control frames owed to a link that holds its whole data budget and does not read are
 // dropped and counted, never the link: here the receiver itself asks for `pong` answers it cannot take.
-test('control frames a full link cannot take are dropped, never the link', async (t) => {
-  const accepted = [];
-  const createServer = (onConn) => net.createServer((s) => { accepted.push(s); onConn(s); });
+eachHub('control frames a full link cannot take are dropped, never the link', async (t, impl) => {
   const limits = { maxStreams: 2, writeBufferMax: 8192, controlBufferMax: 1024 };
-  const { hub, port } = await startHub(t, { limits, createServer });
+  const { hub, port, accepted } = await impl.start(t, { limits });
   const [r, a] = [await newIdentity(), await newIdentity()];
   const R = await rawHubLink(port, [r]);
   const A = await rawHubLink(port, [a]);
@@ -709,21 +700,21 @@ test('control frames a full link cannot take are dropped, never the link', async
   A.send({ t: 'open', s: 3, to: r.fp });
   await R.nextOf('incoming');
   await R.nextOf('incoming');
-  accepted[0].cork();
+  await accepted[0].cork();
   // Each stream end just under its cap: together the link's data total, all but a frame's worth.
   const chunk = 'D'.repeat(2600);
   for (const s of [1, 3]) for (let i = 0; i < 3; i += 1) A.send({ t: 'data', s, b: chunk });
   A.send({ t: 'ping' });
   await A.nextOf('pong');
   assert.deepEqual(of(A.frames, 'close'), [], 'no stream over its cap');
-  const held = accepted[0].writableLength;
+  const held = (await accepted[0].writableLength());
   assert.ok(held > limits.maxStreams * limits.writeBufferMax - 3000, `${held} bytes of data held`);
-  const before = hub.stats().dropped;
+  const before = (await hub.stats()).dropped;
   for (let i = 0; i < 400; i += 1) R.send({ t: 'ping' });
-  await waitFor(() => hub.stats().dropped > before, 'pong answers to be dropped');
-  assert.ok(accepted[0].writableLength <= limits.maxStreams * limits.writeBufferMax + limits.controlBufferMax);
-  assert.equal(hub.stats().links, 2);
-  accepted[0].uncork();
+  await waitFor(async () => (await hub.stats()).dropped > before, 'pong answers to be dropped');
+  assert.ok((await accepted[0].writableLength()) <= limits.maxStreams * limits.writeBufferMax + limits.controlBufferMax);
+  assert.equal((await hub.stats()).links, 2);
+  await accepted[0].uncork();
   R.send({ t: 'ping' });
   await R.nextOf('pong');
   assert.equal(R.closed, false);
@@ -732,8 +723,8 @@ test('control frames a full link cannot take are dropped, never the link', async
 
 // Invariant (conductor note 1, client side): a session's back-pressure counts only its own unflushed bytes, so a
 // session with bytes waiting on the shared hub link does not close another session on that link.
-test('a busy session on a hub link does not close another session on it', async (t) => {
-  const { addr } = await startHub(t);
+eachHub('a busy session on a hub link does not close another session on it', async (t, impl) => {
+  const { addr } = await impl.start(t);
   let socket;
   const connect = (opts) => { socket = net.connect(opts); return socket; };
   const alice = await hubNode('alice', addr, { connect, limits: { writeBufferMax: 20_000 } });
@@ -759,8 +750,8 @@ test('a busy session on a hub link does not close another session on it', async 
 
 // Invariant: the hub is stateless: after it restarts, clients reconnect, re-register and deliver what waited in
 // their outboxes.
-test('a hub restart: clients reconnect, re-register and deliver what waited', async (t) => {
-  const first = await startHub(t);
+eachHub('a hub restart: clients reconnect, re-register and deliver what waited', async (t, impl) => {
+  const first = await impl.start(t);
   const limits = { redialMinMs: 20, redialMaxMs: 100 };
   const alice = await hubNode('alice', first.addr, { limits });
   const bob = await hubNode('bob', first.addr, { limits });
@@ -768,14 +759,14 @@ test('a hub restart: clients reconnect, re-register and deliver what waited', as
   await bob.engine.importCard(alice.card());
   await settle([alice, bob]);
   const inbox = await personal(alice, bob);
-  first.hub.close();
+  await first.hub.close();
   await waitFor(() => !connected(alice) && sessionsWith(alice, bob.fp).length === 0, 'the hub to go');
   await alice.engine.sendMessage(inbox, 'after the restart');
   assert.equal(alice.engine.state().diagnostics.outbox, 1);
-  const second = await startHub(t, { port: first.port });
+  const second = await impl.start(t, { port: first.port });
   await waitFor(() => bob.engine.messages(inbox).length === 1, 'the message through the new hub', 5000);
   assert.deepEqual(bob.engine.messages(inbox).map((m) => m.body), ['after the restart']);
-  assert.equal(second.hub.stats().links, 2);
+  assert.equal((await second.hub.stats()).links, 2);
 });
 
 // Invariant: the hub is standalone: nothing it imports reaches the plugin host's modules.
