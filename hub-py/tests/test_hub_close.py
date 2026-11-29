@@ -67,8 +67,13 @@ class CloseOutsideTheLoop(unittest.TestCase):
 
             byes = loop.run_until_complete(all_byes())
             self.assertEqual(byes, [{'t': 'bye', 'reason': 'STOP'}] * 2)
-            for _, w, _ in links:
-                w.close()
+            async def close_clients():
+                for _, w, _ in links:
+                    w.close()
+                for _, w, _ in links:
+                    await w.wait_closed()
+
+            loop.run_until_complete(close_clients())
         finally:
             loop.close()
 

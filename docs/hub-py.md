@@ -86,4 +86,5 @@ Run: `make test-py` (the Python unit tests, then the Node suites above with `COD
 
 - **Windows is untested.** The hub drives sockets through `add_reader` / `add_writer`, which needs a selector loop.
 - **EOF teardown timing** differs by a loop turn from Node's ([Write path](#write-path-netiolinksocket)).
+- **A zone-qualified loopback host does not bind.** `--host '::1%eth0'` exits 1 on the Python hub (`getaddrinfo` refuses it), where `hub.js` binds it. A zoned host such as `fe80::…%<iface>` binds on both. The Python hub's extra strictness fails closed.
 - Runs from a checkout only (it reads `wire/spec.json` beside the package).
