@@ -1,4 +1,4 @@
-import { FrameError, HELLO_VERSION, HUB_FRAME_MAX, TCP_HELLO_FRAME_MAX, createDecoder, encodeFrame, parseHubFrame } from './frames.js';
+import { BinaryFrame, FrameError, HELLO_VERSION, HUB_BINARY_MAX, HUB_FRAME_MAX, TCP_HELLO_FRAME_MAX, createDecoder, encodeFrame, parseHubData, parseHubFrame } from './frames.js';
 import { makeProofs, newHandshakeNonce, verifyProofs } from './handshake.js';
 
 // One hub-link connection, either side (docs/protocol.md → Hub link wire format): the hello exchange, `register` /
@@ -88,6 +88,7 @@ export function createHubConn({ socket, role, signers = [], greeted = null, limi
     phase = 'ready';
     conn.ready = true;
     decoder.setMax(HUB_FRAME_MAX);
+    decoder.setBinaryMax(HUB_BINARY_MAX); // `data`: binary frames, ready only
     cancel('handshake');
     armIdle();
     const ping = () => { send({ t: 'ping' }); timers.ping = schedule(ping, limits.pingMs); };
@@ -135,7 +136,7 @@ export function createHubConn({ socket, role, signers = [], greeted = null, limi
       let completed = false;
       for (let obj; !conn.closed && (obj = decoder.next()) !== null;) {
         completed = true;
-        handle(parseHubFrame(obj, role, phase));
+        handle(obj instanceof BinaryFrame ? parseHubData(obj.body, role, phase) : parseHubFrame(obj, role, phase));
       }
       if (conn.ready && !conn.closed) {
         if (completed || decoder.pending() === 0) cancel('frame');

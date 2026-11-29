@@ -13,7 +13,7 @@ const fail = (code, message) => new CodedError(code, message);
  * → Promise<{kind: 'endpoint'|'hub', myNonce, peerNonce, rest: Buffer}>. Before it resolves the socket is paused and
  * the greeting's listeners are removed (a no-op `error` listener stays, so nothing is unhandled until the next reader
  * attaches): `rest` holds the bytes after the hello, and the next reader must push them, then resume the socket.
- * Rejects CONNECTION_PROTOCOL (not a v2 hello, or a `bye`), CONNECTION_TIMEOUT (nothing within `handshakeMs`) or the
+ * Rejects CONNECTION_PROTOCOL (not a hello of HELLO_VERSION, or a `bye`), CONNECTION_TIMEOUT (nothing within `handshakeMs`) or the
  * socket's own error; the socket is destroyed then.
  */
 export function greet({ socket, schedule, handshakeMs }) {

@@ -110,7 +110,8 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 | `OUTBOX_RETRY_MS` | `src/engine.js` | How often writes waiting in the outbox are re-sent |
 | `TCP_LOOKUP_MS`, `ADDRESS_MAX_CHARS` | `src/transport/addr.js` | How long a host's DNS lookup may take when network settings are checked; a connection address's length |
 | `HUB_DEFAULT_PORT`, `HUB_MAX_LINKS`, `HUB_MAX_HANDSHAKING`, `HUB_MAX_STREAMS`, `HUB_WRITE_BUFFER_MAX`, `HUB_CONTROL_BUFFER_MAX` | `wire/spec.json` (exported by `src/hub/hub.js`) | The hub's default port (host `127.0.0.1`); link, handshake and per-link stream caps; stream data held toward one stream end; how far a link's whole total (data and control frames) may pass its data total. The hub holds at most `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` toward one link ([docs/hub.md → Limits](docs/hub.md#limits-wirespecjson)) |
-| `HUB_FRAME_MAX`, `HUB_CHUNK_BYTES` | `wire/spec.json` (exported by `src/transport/frames.js`) | Hub-link frame size; tunneled bytes per `data` frame |
+| `HUB_FRAME_MAX`, `HUB_CHUNK_BYTES`, `HUB_DATA_ID_BYTES`, `STREAM_ID_MAX` | `wire/spec.json` (exported by `src/transport/frames.js`) | A JSON hub-link frame's size; raw tunneled bytes per binary `data` frame, and the stream id before them; the largest stream id |
+| `HELLO_VERSION`, `BINARY_FLAG` | `wire/spec.json` (exported by `src/transport/frames.js`) | The wire version every install and hub must share; the length-word bit that marks a binary frame |
 | `HUB_STREAM_BUFFER_MAX` | `src/transport/hubLink.js` | Inbound bytes a paused stream holds before it is closed |
 
 ### Run the hub
@@ -142,6 +143,7 @@ node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- -
   - **A share saved but never written to** by an older version has no root yet: it stays unavailable until a human saves the share again.
 - **One mode** per install: the file share or network mode, never both. Installs in different modes cannot reach each other; in network mode, two installs need a common hub or a connection between them.
 - **A hub sees a lot.** Every client on a hub sees every other client's fingerprint, name and online times. The hub reads every record it relays, sees who dials whom, and can drop, delay or inject frames; it never receives a contact list and can never forge a record or a sender. See [docs/hub.md → Hub security](docs/hub.md#hub-security).
+- **One wire version.** Every install and hub must run the same `HELLO_VERSION`: an older one is refused at the hello (`CONNECTION_PROTOCOL` on the connection's row), so upgrade hubs and installs together.
 - **Two connections to one hub** register the same identity twice: the later wins and the other shows `HUB_DUPLICATE`.
 - **A shared inbox depends on its owner.** Members connected only to the owner receive each other's messages through it; the owner can withhold records (gaps show as pending messages) but never forge or alter them.
 - **Strangers' names are not kept.** Announces live in memory; only contacts' and counterparties' names survive a restart.

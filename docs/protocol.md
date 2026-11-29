@@ -228,7 +228,8 @@ Owned by `src/transport/frames.js` (framing, schemas, limits), `src/transport/ha
 
 ### Framing
 
-- Every frame: a 4-byte unsigned big-endian length, then that many bytes of UTF-8 JSON: one object with a string `t`.
+- Every frame: a 4-byte unsigned big-endian **length word**, then that many bytes. With bit 31 clear (`BINARY_FLAG`, `wire/spec.json` → `frames`) the body is UTF-8 JSON: one object with a string `t`. With bit 31 set the frame is **binary**: its length is the low 31 bits, and its body raw bytes whose layout the link defines (on a hub link, `data`: [Hub link wire format](#hub-link-wire-format)).
+- A decoder has a JSON limit and a binary limit (`createDecoder({maxFrame, binaryMax})`, `setMax`, `setBinaryMax`). A binary limit of 0, the default, refuses every binary frame (`LIMIT`). An endpoint session takes no binary frame yet: its binary limit stays 0.
 - A length above the current phase's limit closes the connection as soon as the 4 header bytes arrive, before any body is buffered. A zero length, invalid JSON, an unknown `t`, a frame the phase does not allow, or any schema failure closes the session, after `bye {reason}` where possible.
 - Every frame is checked against an exact schema: exactly the keys listed, fingerprints matching `FP_RE`, routes passing `isRoute`, ids and seqs safe integers, bounded arrays, record bytes as canonical base64url decoding to 1..`RECORD_MAX_BYTES` bytes.
 
@@ -247,7 +248,7 @@ Owned by `src/transport/frames.js` (framing, schemas, limits), `src/transport/ha
 
 ### Hello
 
-`{t:'hello', v:2, nonce, kind}`: `nonce` is 32 random bytes as 64 lowercase hex; `kind` is in `HELLO_KINDS`: `endpoint` (every install: listener, dialer, hub client, inside hub streams) or `hub` (a hub). Who accepts what:
+`{t:'hello', v, nonce, kind}`: `v` is `HELLO_VERSION` (`wire/spec.json` → `frames`; any other version is `PROTOCOL`, so a peer or hub of an older version fails at the hello, never mid-stream); `nonce` is 32 random bytes as 64 lowercase hex; `kind` is in `HELLO_KINDS`: `endpoint` (every install: listener, dialer, hub client, inside hub streams) or `hub` (a hub). Who accepts what:
 
 | Receiver | Accepts |
 |---|---|
@@ -255,7 +256,7 @@ Owned by `src/transport/frames.js` (framing, schemas, limits), `src/transport/ha
 | The hub (`parseHubFrame(…, 'hub', …)`) | only `kind: 'endpoint'` |
 | The greeting (`parseGreeting`) | either: it tells a connection what answered |
 
-**The greeting** (`greet`, an outbound connection): send `hello` (kind `endpoint`) at once; read the first frame, which must be a v2 `hello` of a known kind (anything else: `CONNECTION_PROTOCOL`, after `bye PROTOCOL` unless the far end sent a `bye`; nothing within `TCP_HANDSHAKE_MS`: `CONNECTION_TIMEOUT`). It then pauses the socket and hands over `{kind, myNonce, peerNonce, rest}`: an `endpoint` far end gets an untargeted `dial` session, a `hub` far end a hub-link client; either starts as if the far hello had just arrived (the dialer sends `prove`, the client `register`), pushes `rest` (bytes after the hello) and resumes the socket.
+**The greeting** (`greet`, an outbound connection): send `hello` (kind `endpoint`) at once; read the first frame, which must be a `hello` of `HELLO_VERSION` and a known kind (anything else: `CONNECTION_PROTOCOL`, after `bye PROTOCOL` unless the far end sent a `bye`; nothing within `TCP_HANDSHAKE_MS`: `CONNECTION_TIMEOUT`). It then pauses the socket and hands over `{kind, myNonce, peerNonce, rest}`: an `endpoint` far end gets an untargeted `dial` session, a `hub` far end a hub-link client; either starts as if the far hello had just arrived (the dialer sends `prove`, the client `register`), pushes `rest` (bytes after the hello) and resumes the socket.
 
 ### Handshake
 
@@ -302,9 +303,9 @@ One form: `host:port` (`parseHostPort` / `formatHostPort`, `src/transport/addr.j
 
 ## Hub link wire format
 
-Owned by `src/transport/frames.js` (`parseHubFrame`, `HUB_PHASES`, the `HUB_*` frame limits: `wire/spec.json` → `hubLink`) and `src/transport/hubConn.js` (phases, deadlines, keepalive). Behaviour on top of it: [hub.md](hub.md).
+Owned by `src/transport/frames.js` (`parseHubFrame`, `parseHubData`, `encodeHubData`, `HUB_PHASES`, the `HUB_*` frame limits: `wire/spec.json` → `hubLink`) and `src/transport/hubConn.js` (phases, deadlines, keepalive). Behaviour on top of it: [hub.md](hub.md).
 
-- **Framing:** as endpoint frames ([Framing](#framing)): a 4-byte length, then one UTF-8 JSON object with a string `t`; the length is checked against the phase's limit from the header. Before `ok` the limit is `TCP_HELLO_FRAME_MAX`, after it `HUB_FRAME_MAX`.
+- **Framing:** as endpoint frames ([Framing](#framing)): the length word is checked against the phase's limit from the header. JSON frames: before `ok` the limit is `TCP_HELLO_FRAME_MAX`, after it `HUB_FRAME_MAX`. Binary frames are `data` only, and only after `ok` (binary limit `HUB_DATA_ID_BYTES` + `HUB_CHUNK_BYTES`; 0 before).
 - **Exact schemas per receiving role:** the hub and the client each parse with their own table (`HUB_PHASES[role][phase]`), so a frame sent in the wrong direction, out of phase, with an unknown `t`, a missing or extra key, or any field failure is `bye PROTOCOL`.
 - **Registration proof:** `sig` over `proofBytes('hub', clientNonce, hubNonce, '')` ([Handshake](#handshake)); the hub runs `verifyProofs` and answers a failure with `bye PROOF`. The hub signs nothing. A `hub` proof is never a `dial` or `accept` proof, and the reverse.
 
@@ -321,14 +322,14 @@ Owned by `src/transport/frames.js` (`parseHubFrame`, `HUB_PHASES`, the `HUB_*` f
 | `ok` | — | Hub → client: registered, ready |
 | `open` | `s` (odd), `to` (fp) | Client → hub: open stream `s` to the link that registered `to` |
 | `incoming` | `s` (even) | Hub → client: a stream was opened to one of this link's fps. Names nobody |
-| `data` | `s`, `b` | Either way: `b` is 1..`HUB_DATA_MAX` base64url characters (`HUB_CHUNK_BYTES` raw bytes at most), forwarded unchanged; tunneled endpoint frames reassemble from the decoded chunks |
+| `data` | binary: `[length word: BINARY_FLAG + 4 + n][u32 big-endian s][n raw bytes]` | Either way: 1 ≤ n ≤ `HUB_CHUNK_BYTES` raw bytes of stream `s` (a body of `HUB_DATA_ID_BYTES` or fewer bytes, or `s` 0, is `PROTOCOL`). The hub forwards the bytes unchanged under the peer end's stream id; tunneled endpoint frames reassemble from them. A JSON frame with `t: 'data'` is `bye PROTOCOL`. On the wire a chunk of n bytes costs n + 8 |
 | `close` | `s`, `reason` | Either way. Hub → client: `ABSENT` (no such registration), `GONE` (the peer's link went), `CLOSED` (the peer closed), `LIMIT` (a cap). Client → hub: `CLOSED` or `LIMIT` only |
 | `announce` | `rec` (base64url, 1..`ANNOUNCE_MAX_BYTES` bytes) | Client → hub: this link's own announce for one of its registered fps; any number of times, latest wins. The hub checks it decodes, is an `announce` and is signed by an fp this link holds (`bye PROTOCOL` otherwise) |
 | `peer` | `fp`, `rec` (base64url, or `null` while that link gave none) | Hub → client: `fp` is registered on another link, with that link's announce for it |
 | `gone` | `fp` | Hub → client: `fp` is no longer registered |
 | `ping` / `pong` / `bye` | as endpoint sessions | `bye` reasons: `PROOF`, `PROTOCOL`, `DUPLICATE` (a newer link registered one of these fps), `LIMIT`, `STOP` |
 
-- **Stream ids** are per link: odd ids are chosen by the client for streams it opens, even ids by the hub for streams it delivers. Reopening an id still open is `bye PROTOCOL`.
+- **Stream ids** are per link, 1..`STREAM_ID_MAX` in every frame (`open`, `incoming`, `close`, `data`; outside it: `PROTOCOL`): odd ids are chosen by the client for streams it opens, even ids by the hub for streams it delivers, each counting up and never reused on a link. Reopening an id still open is `bye PROTOCOL`. A client whose next odd id would pass `STREAM_ID_MAX` leaves the link with `bye LIMIT` and reconnects; a hub whose next even id toward a target would pass it answers the opener `close LIMIT`.
 - Inside a stream run the endpoint handshake (targeted: the dialer names the fp it opened the stream to) and session frames exactly as over a TCP socket ([Handshake](#handshake), [Session frames](#session-frames-after-ready)), with their own phase limits and deadlines.
 - Deadlines and keepalive on the link: `TCP_HANDSHAKE_MS` for the registration, `TCP_FRAME_MS` for a partial frame, `TCP_IDLE_MS` of silence, `TCP_PING_MS` pings. Hub-side caps: [hub.md → Limits](hub.md#limits-wirespecjson).
 

@@ -1,6 +1,8 @@
-"""The hub-link wire format (docs/protocol.md → Hub link wire format): a 4-byte unsigned big-endian length, then that
-many bytes of UTF-8 JSON, one object with a string field `t`. Schemas are wire/spec.json's, built once here from its
-closed vocabulary of field kinds; a kind this module does not implement fails at import."""
+"""The hub-link wire format (docs/protocol.md → Hub link wire format): a 4-byte unsigned big-endian length word, then
+that many bytes. With bit 31 clear the body is UTF-8 JSON, one object with a string field `t`; with bit 31 set
+(BINARY_FLAG) it is a binary frame of raw bytes: on a hub link, `data` = [u32 stream id][bytes]. Schemas are
+wire/spec.json's, built once here from its closed vocabulary of field kinds; a kind this module does not implement
+fails at import."""
 import base64
 import binascii
 import math
@@ -14,9 +16,12 @@ R = WIRE['records']
 TCP_HELLO_FRAME_MAX = F['TCP_HELLO_FRAME_MAX']
 TCP_MAX_IDENTITIES = F['TCP_MAX_IDENTITIES']
 HELLO_VERSION = F['HELLO_VERSION']
+BINARY_FLAG = F['BINARY_FLAG']  # bit 31 of the length word: a binary frame, its length the low 31 bits
 HUB_CHUNK_BYTES = H['HUB_CHUNK_BYTES']
-HUB_DATA_MAX = math.ceil(HUB_CHUNK_BYTES * 4 / 3)  # base64url chars of one chunk
-HUB_FRAME_MAX = H['HUB_FRAME_MAX']
+HUB_FRAME_MAX = H['HUB_FRAME_MAX']  # every JSON hub-link frame after `ok`
+HUB_DATA_ID_BYTES = H['HUB_DATA_ID_BYTES']
+HUB_BINARY_MAX = HUB_DATA_ID_BYTES + HUB_CHUNK_BYTES  # a `data` body at most: the link's binary max
+STREAM_ID_MAX = H['STREAM_ID_MAX']
 HUB_PHASES = H['phases']
 ANNOUNCE_MAX_BYTES = R['ANNOUNCE_MAX_BYTES']
 
@@ -42,16 +47,33 @@ def encode_frame(obj):
     return len(body).to_bytes(4, 'big') + body
 
 
-class Decoder:
-    """Reassembles frames from socket chunks. `next()` yields one parsed JSON value or None (incomplete); it raises
-    FrameError LIMIT as soon as a header declares more than the current max, before the body is buffered."""
+class BinaryFrame:
+    """A binary frame's body, as the decoder yields it: raw bytes, never parsed."""
 
-    def __init__(self, max_frame):
+    def __init__(self, body):
+        self.body = body
+
+
+def binary_header(n):
+    """The length word of a binary frame of `n` body bytes."""
+    return (BINARY_FLAG + n).to_bytes(4, 'big')
+
+
+class Decoder:
+    """Reassembles frames from socket chunks. `next()` yields one parsed JSON value, a BinaryFrame, or None
+    (incomplete); it raises FrameError LIMIT as soon as a header declares more than the current max (`max_frame` for
+    JSON, `binary_max` for binary frames, 0 refusing every one), before the body is buffered."""
+
+    def __init__(self, max_frame, binary_max=0):
         self._max = max_frame
+        self._binary_max = binary_max
         self._buf = bytearray()
 
     def set_max(self, n):
         self._max = n
+
+    def set_binary_max(self, n):
+        self._binary_max = n
 
     def pending(self):
         return len(self._buf)
@@ -63,8 +85,12 @@ class Decoder:
         buf = self._buf
         if len(buf) < 4:
             return None
-        n = int.from_bytes(buf[:4], 'big')
-        if n > self._max:
+        word = int.from_bytes(buf[:4], 'big')
+        binary = word >= BINARY_FLAG
+        n = word - BINARY_FLAG if binary else word
+        if binary and (self._binary_max == 0 or n > self._binary_max):
+            raise FrameError('LIMIT', f'a binary frame of {n} bytes exceeds {self._binary_max}')
+        if not binary and n > self._max:
             raise FrameError('LIMIT', f'a frame of {n} bytes exceeds {self._max}')
         if n == 0:
             raise FrameError('PROTOCOL', 'an empty frame')
@@ -72,6 +98,8 @@ class Decoder:
             return None
         body = bytes(buf[4:4 + n])
         del buf[:4 + n]
+        if binary:
+            return BinaryFrame(body)
         try:
             # Buffer.toString replaces invalid UTF-8; the JSON parse then judges the text.
             return jsjson.loads(body.decode('utf-8', errors='replace'))
@@ -115,7 +143,7 @@ def _ids(v):
 
 def _stream_id(parity):
     def parse(v):
-        if jsjson.is_safe_integer(v) and v > 0 and (parity is None or int(v) % 2 == parity):
+        if jsjson.is_safe_integer(v) and 0 < v <= STREAM_ID_MAX and (parity is None or int(v) % 2 == parity):
             return int(v)
         return None
     return parse
@@ -137,10 +165,9 @@ KINDS = {
     'nonce': (lambda v: v if _is_str_matching(NONCE_RE, v) else None, lambda k: 'hello needs a 64-hex nonce', False),
     'fp': (lambda v: v if _is_str_matching(FP_RE, v) else None, lambda k: f'{k} must be a fingerprint', False),
     'ids': (_ids, None, True),
-    'streamId': (_stream_id(None), lambda k: 's must be a positive integer', False),
-    'oddStreamId': (_stream_id(1), lambda k: 's must be an odd positive integer', False),
-    'evenStreamId': (_stream_id(0), lambda k: 's must be an even positive integer', False),
-    'chunk': (lambda v: v if isinstance(v, str) and 1 <= len(v) <= HUB_DATA_MAX and B64URL_RE.fullmatch(v) else None, lambda k: f'b must be 1–{HUB_DATA_MAX} base64url characters', False),
+    'streamId': (_stream_id(None), lambda k: f's must be an integer 1–{STREAM_ID_MAX}', False),
+    'oddStreamId': (_stream_id(1), lambda k: f's must be an odd integer 1–{STREAM_ID_MAX}', False),
+    'evenStreamId': (_stream_id(0), lambda k: f's must be an even integer 2–{STREAM_ID_MAX}', False),
     'announce': (_announce, None, True),
     'announceOrNull': (lambda v: None if v is None else _announce(v), None, True),
 }
@@ -211,4 +238,27 @@ def parse_hub_frame(obj, role, phase):
     t = obj['t']
     if t not in HUB_PHASES.get(role, {}).get(phase, ()):
         bad(f'a {t[:20]} frame is not allowed for the {role} in phase {phase}')
+    if t == 'data':
+        bad('data is a binary frame')  # parse_hub_data; a JSON one is refused like an unknown type
     return _checked(obj, CLOSE_BY[role] if t == 'close' else HUB_SCHEMAS[t])
+
+
+def encode_hub_data(s, payload):
+    """A binary hub-link `data` frame: [length word: BINARY_FLAG + 4 + n][u32 big-endian stream id][n raw bytes]."""
+    return binary_header(HUB_DATA_ID_BYTES + len(payload)) + s.to_bytes(HUB_DATA_ID_BYTES, 'big') + payload
+
+
+def parse_hub_data(body, role, phase):
+    """A binary frame's body received by `role` in `phase`, as hub-link `data` → {'t': 'data', 's', 'b'}. Raises
+    FrameError PROTOCOL where the phase does not list `data`, for a stream id outside 1..STREAM_ID_MAX, or for a payload
+    outside 1..HUB_CHUNK_BYTES."""
+    if 'data' not in HUB_PHASES.get(role, {}).get(phase, ()):
+        bad(f'a data frame is not allowed for the {role} in phase {phase}')
+    if len(body) <= HUB_DATA_ID_BYTES:
+        bad('a data frame needs a stream id and at least one byte')
+    if len(body) > HUB_BINARY_MAX:
+        bad(f'a data frame carries at most {HUB_CHUNK_BYTES} bytes')
+    s = int.from_bytes(body[:HUB_DATA_ID_BYTES], 'big')
+    if s == 0:
+        bad(f's must be an integer 1–{STREAM_ID_MAX}')
+    return {'t': 'data', 's': s, 'b': body[HUB_DATA_ID_BYTES:]}

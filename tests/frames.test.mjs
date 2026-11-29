@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ANNOUNCE_MAX_BYTES, RECORD_MAX_BYTES } from '../src/records.js';
 import {
-  HUB_CHUNK_BYTES, HUB_DATA_MAX, TCP_FRAME_MAX, TCP_HELLO_FRAME_MAX, TCP_MAX_IDENTITIES, TCP_PULL_ROUTES_MAX,
-  createDecoder, encodeFrame, parseFrame, parseGreeting, parseHubFrame,
+  BinaryFrame, HELLO_VERSION, HUB_BINARY_MAX, HUB_CHUNK_BYTES, STREAM_ID_MAX, TCP_FRAME_MAX, TCP_HELLO_FRAME_MAX, TCP_MAX_IDENTITIES,
+  TCP_PULL_ROUTES_MAX, createDecoder, encodeFrame, encodeHubData, parseFrame, parseGreeting, parseHubData, parseHubFrame,
 } from '../src/transport/frames.js';
 
 const FP = 'a'.repeat(64);
@@ -14,7 +14,7 @@ const DIR = { kind: 'directory' };
 const REC = b64(100);
 
 const NONCE = 'c'.repeat(64);
-const hello = (kind, extra = {}) => ({ t: 'hello', v: 2, nonce: NONCE, kind, ...extra });
+const hello = (kind, extra = {}) => ({ t: 'hello', v: HELLO_VERSION, nonce: NONCE, kind, ...extra });
 const drain = (d) => { const out = []; for (let f; (f = d.next()) !== null;) out.push(f); return out; };
 
 // Invariant: frames survive any split or coalescing of the byte stream, and a header over the limit is refused
@@ -62,8 +62,9 @@ test('the decoder reassembles split and coalesced frames and rejects each schema
       ['ready', { t: 'nope' }, 'an unknown t'],
       ['ready', [], 'not an object'],
       ['hello', { t: 'hello', v: 1, nonce: NONCE }, 'a v1 hello'],
-      ['hello', { ...hello('endpoint'), v: 3 }, 'another version'],
-      ['hello', { t: 'hello', v: 2, nonce: NONCE }, 'a hello without kind'],
+      ['hello', { ...hello('endpoint'), v: HELLO_VERSION - 1 }, 'the previous version'],
+      ['hello', { ...hello('endpoint'), v: HELLO_VERSION + 1 }, 'a newer version'],
+      ['hello', { t: 'hello', v: HELLO_VERSION, nonce: NONCE }, 'a hello without kind'],
       ['hello', hello('hub'), 'a hub hello sent to an endpoint session'],
       ['hello', hello('peer'), 'an unknown kind'],
       ['hello', { ...hello('endpoint'), nonce: 'C'.repeat(64) }, 'an uppercase nonce'],
@@ -106,8 +107,7 @@ test('parseHubFrame accepts each hub frame in its role and phase and rejects eac
     ['client', 'ok', { t: 'ok' }],
     ['hub', 'ready', { t: 'open', s: 1, to: FP }],
     ['client', 'ready', { t: 'incoming', s: 2 }],
-    ['hub', 'ready', { t: 'data', s: 3, b: 'AAEC-_' }],
-    ['client', 'ready', { t: 'data', s: 2, b: b64(HUB_CHUNK_BYTES) }],
+    ['hub', 'ready', { t: 'open', s: STREAM_ID_MAX, to: FP }],
     ['hub', 'ready', { t: 'close', s: 1, reason: 'CLOSED' }],
     ['hub', 'ready', { t: 'close', s: 1, reason: 'LIMIT' }],
     ['client', 'ready', { t: 'close', s: 1, reason: 'ABSENT' }],
@@ -123,7 +123,6 @@ test('parseHubFrame accepts each hub frame in its role and phase and rejects eac
     ['client', 'ok', { t: 'bye', reason: 'DUPLICATE' }],
   ];
   for (const [role, phase, f] of valid) assert.doesNotThrow(() => parseHubFrame(f, role, phase), `${role} ${phase} ${f.t}`);
-  assert.equal(b64(HUB_CHUNK_BYTES).length, HUB_DATA_MAX);
   assert.deepEqual(parseHubFrame({ t: 'register', ids: [id] }, 'hub', 'register').ids[0].key, Buffer.alloc(32, 1));
   assert.deepEqual(parseHubFrame({ t: 'announce', rec: REC }, 'hub', 'ready').rec, Buffer.alloc(100, 1));
   assert.deepEqual(parseHubFrame({ t: 'peer', fp: FP, rec: REC }, 'client', 'ready').rec, Buffer.alloc(100, 1));
@@ -141,6 +140,7 @@ test('parseHubFrame accepts each hub frame in its role and phase and rejects eac
     ['client', 'ready', { t: 'presence', fp: FP, online: true }, 'presence is no frame'],
     ['hub', 'hello', hello('hub'), 'a hub hello sent to the hub'],
     ['hub', 'hello', { t: 'hello', v: 1, nonce: NONCE }, 'a v1 hello sent to the hub'],
+    ['hub', 'hello', { ...hello('endpoint'), v: 2 }, 'a v2 hello sent to the hub'],
     ['client', 'hello', hello('hub'), 'a client has no hello phase: the greeting read it'],
     ['client', 'ok', hello('hub'), 'a hello after the greeting'],
     ['hub', 'ready', { t: 'nope' }, 'an unknown t'],
@@ -149,11 +149,10 @@ test('parseHubFrame accepts each hub frame in its role and phase and rejects eac
     ['hub', 'ready', { t: 'open', s: 1, to: 'x' }, 'a bad to'],
     ['hub', 'ready', { t: 'open', s: 1, to: FP, x: 1 }, 'an extra key'],
     ['client', 'ready', { t: 'incoming', s: 3 }, 'an odd incoming.s'],
-    ['hub', 'ready', { t: 'data', s: 1, b: '' }, 'empty data'],
-    ['hub', 'ready', { t: 'data', s: 1, b: 'AA==' }, 'padded data'],
-    ['hub', 'ready', { t: 'data', s: 1, b: 'A+/A' }, 'standard base64 data'],
-    ['hub', 'ready', { t: 'data', s: 1, b: 'A'.repeat(HUB_DATA_MAX + 1) }, 'an oversize chunk'],
-    ['hub', 'ready', { t: 'data', s: 1.5, b: 'AA' }, 'a fractional s'],
+    ['hub', 'ready', { t: 'data', s: 1, b: 'AA' }, 'a JSON data frame: data is binary'],
+    ['client', 'ready', { t: 'data', s: 2, b: 'AA' }, 'a JSON data frame sent to a client'],
+    ['hub', 'ready', { t: 'open', s: STREAM_ID_MAX + 2, to: FP }, 'a stream id past STREAM_ID_MAX'],
+    ['hub', 'ready', { t: 'close', s: STREAM_ID_MAX + 1, reason: 'CLOSED' }, 'a close past STREAM_ID_MAX'],
     ['hub', 'ready', { t: 'close', s: 1, reason: 'ABSENT' }, 'a client claiming ABSENT'],
     ['client', 'ready', { t: 'close', s: 1, reason: 'BECAUSE' }, 'an unknown close reason'],
     ['hub', 'ready', { t: 'announce', rec: b64(ANNOUNCE_MAX_BYTES + 1) }, 'an announce over ANNOUNCE_MAX_BYTES'],
@@ -170,13 +169,16 @@ test('parseHubFrame accepts each hub frame in its role and phase and rejects eac
   for (const [role, phase, f, what] of invalid) assert.throws(() => parseHubFrame(f, role, phase), { code: 'PROTOCOL' }, what);
 });
 
-// Invariant: the greeting reads exactly one v2 hello of a known kind, whoever sent it; anything else (a v1 hello, an
-// unknown kind, another frame, a bye) is refused PROTOCOL, so a connection never guesses what it reached.
-test('parseGreeting accepts a v2 hello of either kind and nothing else', () => {
+// Invariant: the greeting reads exactly one hello of HELLO_VERSION and a known kind, whoever sent it; anything else
+// (an older hello, an unknown kind, another frame, a bye) is refused PROTOCOL, so a connection never guesses what it
+// reached and an old peer or hub fails here, not mid-stream.
+test('parseGreeting accepts a current hello of either kind and nothing else', () => {
+  assert.equal(HELLO_VERSION, 3);
   for (const kind of ['endpoint', 'hub']) assert.deepEqual(parseGreeting(hello(kind)), hello(kind));
   const invalid = [
     [{ t: 'hello', v: 1, nonce: NONCE }, 'a v1 hello'],
-    [{ t: 'hello', v: 2, nonce: NONCE }, 'no kind'],
+    [{ ...hello('hub'), v: 2 }, 'a v2 hello'],
+    [{ t: 'hello', v: HELLO_VERSION, nonce: NONCE }, 'no kind'],
     [hello('peer'), 'an unknown kind'],
     [hello('hub', { x: 1 }), 'an extra key'],
     [{ ...hello('hub'), nonce: 'x' }, 'a bad nonce'],
@@ -185,4 +187,22 @@ test('parseGreeting accepts a v2 hello of either kind and nothing else', () => {
     [[], 'not an object'],
   ];
   for (const [f, what] of invalid) assert.throws(() => parseGreeting(f), { code: 'PROTOCOL' }, what);
+});
+
+// Invariant: a binary hub `data` frame round-trips: one Buffer of the length word, the stream id and the raw bytes;
+// read back through the decoder (with the hub's binary cap) and parseHubData it is the same stream and bytes.
+test('encodeHubData and parseHubData round-trip through the decoder', () => {
+  const payload = Buffer.from(Array.from({ length: HUB_CHUNK_BYTES }, (_, i) => i & 0xff));
+  const frame = encodeHubData(7, payload);
+  assert.equal(frame.length, 8 + HUB_CHUNK_BYTES);
+  const d = createDecoder({ maxFrame: TCP_FRAME_MAX, binaryMax: HUB_BINARY_MAX });
+  d.push(Buffer.concat([encodeFrame({ t: 'ping' }), frame.subarray(0, 100)]));
+  assert.deepEqual(d.next(), { t: 'ping' });
+  assert.equal(d.next(), null);
+  d.push(frame.subarray(100));
+  const got = d.next();
+  assert.ok(got instanceof BinaryFrame);
+  const f = parseHubData(got.body, 'client', 'ready');
+  assert.deepEqual([f.t, f.s, f.b.equals(payload)], ['data', 7, true]);
+  assert.throws(() => parseHubData(got.body, 'hub', 'register'), { code: 'PROTOCOL' });
 });

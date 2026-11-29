@@ -2,14 +2,15 @@ import net from 'node:net';
 import { CodedError } from '../errors.js';
 import { decodeRecord } from '../records.js';
 import { isHost } from '../transport/addr.js';
-import { FrameError, encodeFrame } from '../transport/frames.js';
+import { FrameError, STREAM_ID_MAX, encodeFrame, encodeHubData } from '../transport/frames.js';
 import { createHubConn } from '../transport/hubConn.js';
 import { SESSION_LIMITS } from '../transport/tcpSession.js';
 import { WIRE } from '../wire.js';
 
 // The hub (docs/hub.md): a standalone router every install can connect out to. Clients prove their fingerprints on
 // their link (`register`); a stream opened to a fingerprint reaches only the link that proved it, and its bytes pass
-// through as opaque chunks the hub never parses. Each client gives the hub its own signed announce, and the hub keeps
+// through as opaque binary chunks the hub never parses (a binary `data` frame is re-headed with the peer's stream id,
+// never decoded). Each client gives the hub its own signed announce, and the hub keeps
 // every link told who else is registered (the roster: `peer` and `gone`). It stores nothing on disk, holds no key and
 // is never trusted for authenticity: endpoints run their own handshake inside each stream.
 
@@ -152,7 +153,8 @@ export function createHub({ host = '127.0.0.1', port = HUB_DEFAULT_PORT, limits 
       const target = byFp.get(f.to);
       if (c.streams.size >= lim.maxStreams) { c.send({ t: 'close', s: f.s, reason: 'LIMIT' }); return; }
       if (!target || target === c) { c.send({ t: 'close', s: f.s, reason: 'ABSENT' }); return; }
-      if (target.streams.size >= lim.maxStreams) { c.send({ t: 'close', s: f.s, reason: 'LIMIT' }); return; }
+      // A target whose stream ids are used up takes no more streams (it reconnects for fresh ones).
+      if (target.streams.size >= lim.maxStreams || target.nextS > STREAM_ID_MAX) { c.send({ t: 'close', s: f.s, reason: 'LIMIT' }); return; }
       const s2 = target.nextS;
       target.nextS += 2;
       const mine = { conn: c, s: f.s, bytes: 0, peer: null };
@@ -165,7 +167,7 @@ export function createHub({ host = '127.0.0.1', port = HUB_DEFAULT_PORT, limits 
       const end = c.streams.get(f.s);
       if (!end) { counters.dropped += 1; return; } // it raced a close
       const { peer } = end;
-      const buf = encodeFrame({ t: 'data', s: peer.s, b: f.b });
+      const buf = encodeHubData(peer.s, f.b);
       // A receiver that does not keep up loses this stream, never its link, nor its other streams before the link's
       // whole data budget is held.
       const to = peer.conn;

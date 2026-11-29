@@ -5,7 +5,7 @@ the hub's bookkeeping (`on_close`) must be done before the next registration is 
 close event arrives a turn later."""
 import asyncio
 
-from .frames import FrameError, Decoder, TCP_HELLO_FRAME_MAX, HUB_FRAME_MAX, HELLO_VERSION, encode_frame, parse_hub_frame
+from .frames import BinaryFrame, FrameError, Decoder, TCP_HELLO_FRAME_MAX, HUB_BINARY_MAX, HUB_FRAME_MAX, HELLO_VERSION, encode_frame, parse_hub_data, parse_hub_frame
 from .handshake import new_handshake_nonce, verify_proofs
 
 ROLE = 'hub'
@@ -85,6 +85,7 @@ def create_hub_conn(socket, limits, on_frame, on_close, drop_overflow=False, on_
         state['phase'] = 'ready'
         conn.ready = True
         decoder.set_max(HUB_FRAME_MAX)
+        decoder.set_binary_max(HUB_BINARY_MAX)  # `data`: binary frames, ready only
         cancel('handshake')
         arm_idle()
 
@@ -138,7 +139,10 @@ def create_hub_conn(socket, limits, on_frame, on_close, drop_overflow=False, on_
                 if obj is None:
                     break
                 completed = True
-                handle(parse_hub_frame(obj, ROLE, state['phase']))
+                if isinstance(obj, BinaryFrame):
+                    handle(parse_hub_data(obj.body, ROLE, state['phase']))
+                else:
+                    handle(parse_hub_frame(obj, ROLE, state['phase']))
             if conn.ready and not conn.closed:
                 if completed or decoder.pending() == 0:
                     cancel('frame')

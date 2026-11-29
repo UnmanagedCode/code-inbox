@@ -6,7 +6,7 @@ import unittest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 
-from code_inbox_hub.frames import encode_frame
+from code_inbox_hub.frames import HELLO_VERSION, encode_frame
 from code_inbox_hub.handshake import proof_bytes
 from code_inbox_hub.hub import create_hub
 from code_inbox_hub.identity import fingerprint
@@ -30,7 +30,7 @@ async def register(port):
     raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     my_nonce = 'ab' * 32
     sig = key.sign(proof_bytes('hub', my_nonce, hello['nonce'], ''))
-    writer.write(encode_frame({'t': 'hello', 'v': 2, 'nonce': my_nonce, 'kind': 'endpoint'}))
+    writer.write(encode_frame({'t': 'hello', 'v': HELLO_VERSION, 'nonce': my_nonce, 'kind': 'endpoint'}))
     writer.write(encode_frame({'t': 'register', 'ids': [{'key': b64(raw), 'sig': b64(sig)}]}))
     ok = await read_frame(reader)
     assert ok == {'t': 'ok'}, ok

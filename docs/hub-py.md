@@ -24,7 +24,7 @@ A second implementation of the hub ([hub.md](hub.md)) in Python: the same wire p
 |---|---|---|
 | `wire.py` | `src/wire.js` | Loads `wire/spec.json` read-only. `pattern()` compiles a spec's JS regex source with `$` → `\Z` and `re.ASCII`; always used through `fullmatch` |
 | `jsjson.py` | `JSON.parse` / `JSON.stringify` / `===` | See [JavaScript semantics](#javascript-semantics) |
-| `frames.py` | `FrameError`, `encodeFrame`, `createDecoder`, `parseHubFrame` | Schemas built from the spec's closed vocabulary of field kinds; a kind it lacks raises at import |
+| `frames.py` | `FrameError`, `encodeFrame`, `createDecoder`, `parseHubFrame`, `BinaryFrame`, `binaryHeader`, `encodeHubData`, `parseHubData` | Schemas built from the spec's closed vocabulary of field kinds; a kind it lacks raises at import. `Decoder(max_frame, binary_max=0)` reads the length word's bit 31 as Node does: a binary frame (`BinaryFrame`, never parsed) under `binary_max`, 0 refusing every one; `hubconn.py` sets it to `HUB_BINARY_MAX` once ready and parses each binary body with `parse_hub_data` |
 | `identity.py` | `fingerprint`, `verifySignature` | Ed25519 through `cryptography`; see [Signature verdicts](#signature-verdicts) |
 | `records.py` | the announce path of `decodeRecord`; `RECORD_FIELD_KINDS` | `decode_announce(bytes)` → payload or `None`: exactly the hub's test "decodes, and is an announce". It builds every record type's schema at import, so it has every field kind the spec uses (`_KINDS`: `text` and `file` included, each read as `src/records.js` reads it), though it judges only announces |
 | `handshake.py` | `proofBytes`, `verifyProofs`, `newHandshakeNonce` | |
@@ -54,6 +54,7 @@ The wire format is defined by what Node accepts; `jsjson.py` and the readers abo
 - **Text:** frame text is decoded with replacement of invalid UTF-8 (as `Buffer.toString`); record payload text strictly. `NaN` / `Infinity` are refused, nesting too deep for the parser is "not JSON", a duplicate key keeps the last value.
 - **Numbers:** `1e0` and `2.0` are the integers 1 and 2 (`is_safe_integer`, which excludes `bool`; accepted values are normalized to `int` so the hub never writes `1.0`). `===` against an enum or `HELLO_VERSION` is `js_equal`: `true` is not 2.
 - **Base64url:** the pattern, then the length cap, then decode with padding added (a bad length refuses), then a canonical re-encode compare and the byte-range check. A `data.b` gets the pattern and length checks only; it is never decoded.
+- **Binary frames:** a length word of `BINARY_FLAG` or more is binary (length = the rest), checked against the binary limit before any body is buffered; a binary body is never decoded as text. A `data` body's stream id is the first `HUB_DATA_ID_BYTES` big-endian; the hub re-heads it with `encode_hub_data` and copies the bytes as they are.
 - **Envelope:** once `v` is the number 1 and the other three are base64url strings, the canonical text is exactly `{"v":1,"key":…,"payload":…,"sig":…}`; the input must equal it.
 - **Output:** compact, insertion order, no `ASCII` escaping; every value the hub writes is ASCII-safe after validation.
 - **UTF-8 lengths:** a `text` field counts a lone surrogate as 3 bytes (`surrogatepass`), as `Buffer.byteLength` counts its replacement; a file name with a lone surrogate is refused (strict encode), as `isWellFormed()` refuses it.
@@ -66,7 +67,7 @@ The wire format is defined by what Node accepts; `jsjson.py` and the readers abo
 
 | File | Pins |
 |---|---|
-| `hub-py/tests/test_vectors.py` | every shared vector against the Python modules (a records vector asserts only `announce`; a kinds vector asserts `_KINDS`) |
+| `hub-py/tests/test_vectors.py` | every shared vector against the Python modules (a records vector asserts only `announce`; a kinds vector asserts `_KINDS`; the binary decode, `encodeHubData` and `parseHubData` vectors) |
 | `hub-py/tests/test_hub_close.py` | `close()` with registered links from synchronous code: every link hears `bye STOP` and none is left |
 | `hub-py/tests/test_netio.py` | `LinkSocket` over a `socketpair`: callback order, deferral and full-length counting of partial sends, cork/uncork, destroy firing pending callbacks, `destroy_soon` flushing, EOF |
 | `tests/hub.test.mjs` | every hub-server invariant on both hubs, as two subtests (`node`, `py`) per title |

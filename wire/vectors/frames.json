@@ -1,5 +1,5 @@
 {
- "description": "Frame vectors shared by every hub implementation. encode: object → exact bytes (hex). decode: chunks (hex) → frames, then an error code if the decoder throws. parseHub: one frame, as raw text (or hex bytes), decoded the way a hub decodes a frame body (UTF-8 with replacement, then JSON), then parseHubFrame(role, phase) → the frame (byte fields as {hex}) or a PROTOCOL error. In a text (and in the strings of an expected frame), $A{n} stands for n times \"A\", $B{n} for n times \"[\" and $E{n} for n times \"]\".",
+ "description": "Frame vectors shared by every hub implementation. encode: object → exact bytes (hex). decode: chunks (hex) → frames, then an error code if the decoder throws; `binaryMax` (default 0) is the decoder's binary-frame cap, and a binary frame (the length word's bit 31 set) comes out as {binary: hex}. encodeHubData: stream id and payload (hex) → the binary hub `data` frame's exact bytes. parseHubData: a binary frame's body (hex, or `id` hex then `fill` = n times one byte), parsed as hub `data` for (role, phase) → the frame (b as {hex}, or {fill}) or a PROTOCOL error. parseHub: one frame, as raw text (or hex bytes), decoded the way a hub decodes a frame body (UTF-8 with replacement, then JSON), then parseHubFrame(role, phase) → the frame (byte fields as {hex}) or a PROTOCOL error. In a text (and in the strings of an expected frame), $A{n} stands for n times \"A\", $B{n} for n times \"[\" and $E{n} for n times \"]\".",
  "encode": [
   {
    "name": "ping",
@@ -247,6 +247,315 @@
      "t": "pi�g"
     }
    ]
+  },
+  {
+   "name": "a binary frame (bit 31 of the length word)",
+   "maxFrame": 100,
+   "binaryMax": 10,
+   "chunks": [
+    "80000003aabbcc"
+   ],
+   "frames": [
+    {
+     "binary": "aabbcc"
+    }
+   ]
+  },
+  {
+   "name": "a binary frame split across chunks, between JSON frames",
+   "maxFrame": 100,
+   "binaryMax": 10,
+   "chunks": [
+    "0000000c7b2274223a2270696e67227d8000",
+    "0002ab",
+    "cd0000000c7b2274223a2270696e67227d"
+   ],
+   "frames": [
+    {
+     "t": "ping"
+    },
+    {
+     "binary": "abcd"
+    },
+    {
+     "t": "ping"
+    }
+   ]
+  },
+  {
+   "name": "a binary frame of exactly binaryMax bytes",
+   "maxFrame": 100,
+   "binaryMax": 4,
+   "chunks": [
+    "8000000401020304"
+   ],
+   "frames": [
+    {
+     "binary": "01020304"
+    }
+   ]
+  },
+  {
+   "name": "a binary frame over binaryMax is LIMIT before its body arrives",
+   "maxFrame": 100,
+   "binaryMax": 10,
+   "chunks": [
+    "8000000b"
+   ],
+   "frames": [],
+   "error": "LIMIT"
+  },
+  {
+   "name": "with no binaryMax (0, before ready) any binary frame is LIMIT",
+   "maxFrame": 100,
+   "chunks": [
+    "80000001ff"
+   ],
+   "frames": [],
+   "error": "LIMIT"
+  },
+  {
+   "name": "with binaryMax 0 an empty binary frame is LIMIT too",
+   "maxFrame": 100,
+   "binaryMax": 0,
+   "chunks": [
+    "80000000"
+   ],
+   "frames": [],
+   "error": "LIMIT"
+  },
+  {
+   "name": "an empty binary frame is PROTOCOL",
+   "maxFrame": 100,
+   "binaryMax": 10,
+   "chunks": [
+    "80000000"
+   ],
+   "frames": [],
+   "error": "PROTOCOL"
+  },
+  {
+   "name": "a binary body is never parsed: invalid UTF-8 is fine",
+   "maxFrame": 100,
+   "binaryMax": 10,
+   "chunks": [
+    "80000002ff00"
+   ],
+   "frames": [
+    {
+     "binary": "ff00"
+    }
+   ]
+  },
+  {
+   "name": "a JSON frame over maxFrame is LIMIT whatever binaryMax is",
+   "maxFrame": 100,
+   "binaryMax": 1000,
+   "chunks": [
+    "00000065"
+   ],
+   "frames": [],
+   "error": "LIMIT"
+  },
+  {
+   "name": "the largest length is LIMIT with a binaryMax too",
+   "maxFrame": 100,
+   "binaryMax": 1000,
+   "chunks": [
+    "ffffffff"
+   ],
+   "frames": [],
+   "error": "LIMIT"
+  },
+  {
+   "name": "a hub data frame of a whole chunk is within the hub's binaryMax (incomplete, no error)",
+   "maxFrame": 131072,
+   "binaryMax": 65540,
+   "chunks": [
+    "80010004"
+   ],
+   "frames": []
+  },
+  {
+   "name": "one byte more is LIMIT",
+   "maxFrame": 131072,
+   "binaryMax": 65540,
+   "chunks": [
+    "80010005"
+   ],
+   "frames": [],
+   "error": "LIMIT"
+  }
+ ],
+ "encodeHubData": [
+  {
+   "name": "stream 1, two bytes",
+   "s": 1,
+   "payload": "aabb",
+   "hex": "8000000600000001aabb"
+  },
+  {
+   "name": "an even stream id",
+   "s": 2,
+   "payload": "00",
+   "hex": "800000050000000200"
+  },
+  {
+   "name": "stream id STREAM_ID_MAX",
+   "s": 4294967295,
+   "payload": "7b22",
+   "hex": "80000006ffffffff7b22"
+  }
+ ],
+ "parseHubData": [
+  {
+   "name": "data on a ready hub link",
+   "role": "hub",
+   "phase": "ready",
+   "hex": "00000001aabb",
+   "expect": {
+    "frame": {
+     "t": "data",
+     "s": 1,
+     "b": {
+      "hex": "aabb"
+     }
+    }
+   }
+  },
+  {
+   "name": "data on a ready client link",
+   "role": "client",
+   "phase": "ready",
+   "hex": "000000027b2274223a2270696e67227d",
+   "expect": {
+    "frame": {
+     "t": "data",
+     "s": 2,
+     "b": {
+      "hex": "7b2274223a2270696e67227d"
+     }
+    }
+   }
+  },
+  {
+   "name": "s at STREAM_ID_MAX",
+   "role": "hub",
+   "phase": "ready",
+   "hex": "ffffffff00",
+   "expect": {
+    "frame": {
+     "t": "data",
+     "s": 4294967295,
+     "b": {
+      "hex": "00"
+     }
+    }
+   }
+  },
+  {
+   "name": "the payload is opaque: invalid UTF-8",
+   "role": "client",
+   "phase": "ready",
+   "hex": "00000003ff00fe",
+   "expect": {
+    "frame": {
+     "t": "data",
+     "s": 3,
+     "b": {
+      "hex": "ff00fe"
+     }
+    }
+   }
+  },
+  {
+   "name": "s 0 is refused",
+   "role": "hub",
+   "phase": "ready",
+   "hex": "00000000aa",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a body with no payload is refused",
+   "role": "hub",
+   "phase": "ready",
+   "hex": "00000001",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a body shorter than a stream id is refused",
+   "role": "client",
+   "phase": "ready",
+   "hex": "0001",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a hub in register phase refuses data",
+   "role": "hub",
+   "phase": "register",
+   "hex": "00000001aa",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a hub in hello phase refuses data",
+   "role": "hub",
+   "phase": "hello",
+   "hex": "00000001aa",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a client waiting for ok refuses data",
+   "role": "client",
+   "phase": "ok",
+   "hex": "00000001aa",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a payload of HUB_CHUNK_BYTES",
+   "role": "hub",
+   "phase": "ready",
+   "id": "00000001",
+   "fill": {
+    "byte": "ab",
+    "n": 65536
+   },
+   "expect": {
+    "frame": {
+     "t": "data",
+     "s": 1,
+     "b": {
+      "fill": {
+       "byte": "ab",
+       "n": 65536
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "a payload of HUB_CHUNK_BYTES + 1 is refused",
+   "role": "hub",
+   "phase": "ready",
+   "id": "00000001",
+   "fill": {
+    "byte": "ab",
+    "n": 65537
+   },
+   "expect": {
+    "error": "PROTOCOL"
+   }
   }
  ],
  "parseHub": [
@@ -254,11 +563,11 @@
    "name": "a valid endpoint hello",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
    "expect": {
     "frame": {
      "t": "hello",
-     "v": 2,
+     "v": 3,
      "nonce": "abababababababababababababababababababababababababababababababab",
      "kind": "endpoint"
     }
@@ -268,34 +577,34 @@
    "name": "a hub hello is refused by a hub",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"hub\"}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"hub\"}",
    "expect": {
     "error": "PROTOCOL"
    }
   },
   {
-   "name": "v 2.0 is the number 2",
+   "name": "v 3.0 is the number 3",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2.0,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":3.0,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
    "expect": {
     "frame": {
      "t": "hello",
-     "v": 2,
+     "v": 3,
      "nonce": "abababababababababababababababababababababababababababababababab",
      "kind": "endpoint"
     }
    }
   },
   {
-   "name": "v 2e0 is the number 2",
+   "name": "v 3e0 is the number 3",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2e0,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":3e0,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
    "expect": {
     "frame": {
      "t": "hello",
-     "v": 2,
+     "v": 3,
      "nonce": "abababababababababababababababababababababababababababababababab",
      "kind": "endpoint"
     }
@@ -332,7 +641,7 @@
    "name": "an uppercase nonce is refused",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB\",\"kind\":\"endpoint\"}",
    "expect": {
     "error": "PROTOCOL"
    }
@@ -341,7 +650,7 @@
    "name": "a short nonce is refused",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"ababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"ababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
    "expect": {
     "error": "PROTOCOL"
    }
@@ -350,7 +659,7 @@
    "name": "a nonce with a trailing newline is refused",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\\n\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"abababababababababababababababababababababababababababababababab\\n\",\"kind\":\"endpoint\"}",
    "expect": {
     "error": "PROTOCOL"
    }
@@ -359,7 +668,7 @@
    "name": "an extra field is refused",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\",\"x\":1}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\",\"x\":1}",
    "expect": {
     "error": "PROTOCOL"
    }
@@ -368,7 +677,7 @@
    "name": "a missing field is refused",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\"}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"abababababababababababababababababababababababababababababababab\"}",
    "expect": {
     "error": "PROTOCOL"
    }
@@ -377,11 +686,11 @@
    "name": "insignificant whitespace is accepted",
    "role": "hub",
    "phase": "hello",
-   "text": " {\n \"t\" : \"hello\" , \"v\" : 2 ,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}\t",
+   "text": " {\n \"t\" : \"hello\" , \"v\" : 3 ,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}\t",
    "expect": {
     "frame": {
      "t": "hello",
-     "v": 2,
+     "v": 3,
      "nonce": "abababababababababababababababababababababababababababababababab",
      "kind": "endpoint"
     }
@@ -391,12 +700,12 @@
    "name": "a different key order is accepted",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"kind\":\"endpoint\",\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"v\":2,\"t\":\"hello\"}",
+   "text": "{\"kind\":\"endpoint\",\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"v\":3,\"t\":\"hello\"}",
    "expect": {
     "frame": {
      "kind": "endpoint",
      "nonce": "abababababababababababababababababababababababababababababababab",
-     "v": 2,
+     "v": 3,
      "t": "hello"
     }
    }
@@ -405,11 +714,11 @@
    "name": "a duplicate key keeps the last value",
    "role": "hub",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":1,\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":1,\"v\":3,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
    "expect": {
     "frame": {
      "t": "hello",
-     "v": 2,
+     "v": 3,
      "nonce": "abababababababababababababababababababababababababababababababab",
      "kind": "endpoint"
     }
@@ -617,7 +926,7 @@
    }
   },
   {
-   "name": "a hub in register phase refuses data",
+   "name": "a hub in register phase refuses a JSON data frame",
    "role": "hub",
    "phase": "register",
    "text": "{\"t\":\"data\",\"s\":1,\"b\":\"AA\"}",
@@ -1124,16 +1433,12 @@
    }
   },
   {
-   "name": "open s 2^53-1 (the largest safe odd id)",
+   "name": "open s 2^53-1 is past STREAM_ID_MAX",
    "role": "hub",
    "phase": "ready",
    "text": "{\"t\":\"open\",\"s\":9007199254740991,\"to\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"}",
    "expect": {
-    "frame": {
-     "t": "open",
-     "s": 9007199254740991,
-     "to": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-    }
+    "error": "PROTOCOL"
    }
   },
   {
@@ -1280,7 +1585,7 @@
    }
   },
   {
-   "name": "a client waiting for ok refuses data",
+   "name": "a client waiting for ok refuses a JSON data frame",
    "role": "client",
    "phase": "ok",
    "text": "{\"t\":\"data\",\"s\":1,\"b\":\"AA\"}",
@@ -1292,7 +1597,7 @@
    "name": "a client has no hello phase",
    "role": "client",
    "phase": "ok",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
    "expect": {
     "error": "PROTOCOL"
    }
@@ -1301,7 +1606,7 @@
    "name": "a client has no hello phase (named)",
    "role": "client",
    "phase": "hello",
-   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
+   "text": "{\"t\":\"hello\",\"v\":3,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
    "expect": {
     "error": "PROTOCOL"
    }
@@ -1322,160 +1627,6 @@
    "text": "{\"t\":\"ping\"}",
    "expect": {
     "error": "PROTOCOL"
-   }
-  },
-  {
-   "name": "data with one char",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":7,\"b\":\"A\"}",
-   "expect": {
-    "frame": {
-     "t": "data",
-     "s": 7,
-     "b": "A"
-    }
-   }
-  },
-  {
-   "name": "data with exactly 87382 chars (HUB_DATA_MAX)",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"$A{87382}\"}",
-   "expect": {
-    "frame": {
-     "t": "data",
-     "s": 1,
-     "b": "$A{87382}"
-    }
-   }
-  },
-  {
-   "name": "data with 87383 chars is refused",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"$A{87383}\"}",
-   "expect": {
-    "error": "PROTOCOL"
-   }
-  },
-  {
-   "name": "data with an empty b is refused",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"\"}",
-   "expect": {
-    "error": "PROTOCOL"
-   }
-  },
-  {
-   "name": "data b is never decoded: non-canonical trailing bits are accepted",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"YR\"}",
-   "expect": {
-    "frame": {
-     "t": "data",
-     "s": 1,
-     "b": "YR"
-    }
-   }
-  },
-  {
-   "name": "data b of a length that is 1 mod 4 is accepted",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"AAAAA\"}",
-   "expect": {
-    "frame": {
-     "t": "data",
-     "s": 1,
-     "b": "AAAAA"
-    }
-   }
-  },
-  {
-   "name": "data b with padding is refused",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"YQ==\"}",
-   "expect": {
-    "error": "PROTOCOL"
-   }
-  },
-  {
-   "name": "data b with a standard-base64 char is refused",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"a+b\"}",
-   "expect": {
-    "error": "PROTOCOL"
-   }
-  },
-  {
-   "name": "data b with a trailing newline is refused",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"AA\\n\"}",
-   "expect": {
-    "error": "PROTOCOL"
-   }
-  },
-  {
-   "name": "data b as a number is refused",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1,\"b\":1}",
-   "expect": {
-    "error": "PROTOCOL"
-   }
-  },
-  {
-   "name": "data s 1e0 is the number 1",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":1e0,\"b\":\"AA\"}",
-   "expect": {
-    "frame": {
-     "t": "data",
-     "s": 1,
-     "b": "AA"
-    }
-   }
-  },
-  {
-   "name": "data s may be even or odd",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":2,\"b\":\"AA\"}",
-   "expect": {
-    "frame": {
-     "t": "data",
-     "s": 2,
-     "b": "AA"
-    }
-   }
-  },
-  {
-   "name": "data s 0 is refused",
-   "role": "hub",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":0,\"b\":\"AA\"}",
-   "expect": {
-    "error": "PROTOCOL"
-   }
-  },
-  {
-   "name": "a client receives data too",
-   "role": "client",
-   "phase": "ready",
-   "text": "{\"t\":\"data\",\"s\":2,\"b\":\"AA\"}",
-   "expect": {
-    "frame": {
-     "t": "data",
-     "s": 2,
-     "b": "AA"
-    }
    }
   },
   {
@@ -1813,6 +1964,98 @@
    "role": "hub",
    "phase": "ready",
    "text": "{\"t\":\"gone\",\"fp\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"}",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a v2 hello is refused",
+   "role": "hub",
+   "phase": "hello",
+   "text": "{\"t\":\"hello\",\"v\":2,\"nonce\":\"abababababababababababababababababababababababababababababababab\",\"kind\":\"endpoint\"}",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a JSON data frame is refused by a ready hub: data is a binary frame",
+   "role": "hub",
+   "phase": "ready",
+   "text": "{\"t\":\"data\",\"s\":1,\"b\":\"AA\"}",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "a JSON data frame is refused by a ready client",
+   "role": "client",
+   "phase": "ready",
+   "text": "{\"t\":\"data\",\"s\":2,\"b\":\"AA\"}",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "open s STREAM_ID_MAX is accepted",
+   "role": "hub",
+   "phase": "ready",
+   "text": "{\"t\":\"open\",\"s\":4294967295,\"to\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "expect": {
+    "frame": {
+     "t": "open",
+     "s": 4294967295,
+     "to": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  {
+   "name": "open s past STREAM_ID_MAX is refused",
+   "role": "hub",
+   "phase": "ready",
+   "text": "{\"t\":\"open\",\"s\":4294967297,\"to\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "incoming s STREAM_ID_MAX - 1 is accepted",
+   "role": "client",
+   "phase": "ready",
+   "text": "{\"t\":\"incoming\",\"s\":4294967294}",
+   "expect": {
+    "frame": {
+     "t": "incoming",
+     "s": 4294967294
+    }
+   }
+  },
+  {
+   "name": "incoming s past STREAM_ID_MAX is refused",
+   "role": "client",
+   "phase": "ready",
+   "text": "{\"t\":\"incoming\",\"s\":4294967296}",
+   "expect": {
+    "error": "PROTOCOL"
+   }
+  },
+  {
+   "name": "close s STREAM_ID_MAX is accepted",
+   "role": "client",
+   "phase": "ready",
+   "text": "{\"t\":\"close\",\"s\":4294967295,\"reason\":\"GONE\"}",
+   "expect": {
+    "frame": {
+     "t": "close",
+     "s": 4294967295,
+     "reason": "GONE"
+    }
+   }
+  },
+  {
+   "name": "close s past STREAM_ID_MAX is refused",
+   "role": "hub",
+   "phase": "ready",
+   "text": "{\"t\":\"close\",\"s\":4294967296,\"reason\":\"CLOSED\"}",
    "expect": {
     "error": "PROTOCOL"
    }

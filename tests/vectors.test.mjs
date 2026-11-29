@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { RECORD_FIELD_KINDS, RECORD_TYPES, decodeRecord } from '../src/records.js';
 import * as records from '../src/records.js';
-import { FrameError, HUB_PHASES, createDecoder, encodeFrame, parseHubFrame } from '../src/transport/frames.js';
+import { BinaryFrame, FrameError, HUB_PHASES, createDecoder, encodeFrame, encodeHubData, parseHubData, parseHubFrame } from '../src/transport/frames.js';
 import * as frames from '../src/transport/frames.js';
 import { proofBytes, verifyProofs } from '../src/transport/handshake.js';
 import { PROOF_DOMAIN } from '../src/transport/handshake.js';
@@ -35,8 +35,8 @@ const plain = (v) => (Buffer.isBuffer(v) ? { hex: v.toString('hex') } : Array.is
 test('every shared constant is the spec\'s value, as its module exports it', () => {
   const groups = [
     [records, WIRE.records, ['RECORD_MAX_BYTES', 'ANNOUNCE_MAX_BYTES', 'BODY_MAX_BYTES', 'TS_MAX', 'FILE_MAX_BYTES', 'FILE_NAME_MAX_BYTES']],
-    [frames, WIRE.frames, ['TCP_HELLO_FRAME_MAX', 'TCP_MAX_IDENTITIES', 'HELLO_VERSION', 'HELLO_KINDS', 'BYE_REASONS']],
-    [frames, WIRE.hubLink, ['HUB_CHUNK_BYTES', 'HUB_FRAME_MAX', 'HUB_CLOSE_REASONS']],
+    [frames, WIRE.frames, ['TCP_HELLO_FRAME_MAX', 'TCP_MAX_IDENTITIES', 'HELLO_VERSION', 'HELLO_KINDS', 'BYE_REASONS', 'BINARY_FLAG']],
+    [frames, WIRE.hubLink, ['HUB_CHUNK_BYTES', 'HUB_FRAME_MAX', 'HUB_CLOSE_REASONS', 'HUB_DATA_ID_BYTES', 'STREAM_ID_MAX']],
     [tcpSession, WIRE.session, ['TCP_HANDSHAKE_MS', 'TCP_FRAME_MS', 'TCP_IDLE_MS', 'TCP_PING_MS']],
     [hub, WIRE.hub, ['HUB_DEFAULT_PORT', 'HUB_MAX_LINKS', 'HUB_MAX_HANDSHAKING', 'HUB_MAX_STREAMS', 'HUB_WRITE_BUFFER_MAX', 'HUB_CONTROL_BUFFER_MAX']],
   ];
@@ -46,7 +46,7 @@ test('every shared constant is the spec\'s value, as its module exports it', () 
   assert.equal(PROOF_DOMAIN.toString('utf8'), WIRE.proof.DOMAIN);
   assert.deepEqual(HUB_PHASES, WIRE.hubLink.phases);
   assert.deepEqual(RECORD_TYPES, Object.keys(WIRE.records.types), 'record types keep the spec\'s order');
-  assert.equal(frames.HUB_DATA_MAX, Math.ceil((WIRE.hubLink.HUB_CHUNK_BYTES * 4) / 3), 'the data cap derives from the chunk size');
+  assert.equal(frames.HUB_DATA_MAX, undefined, 'no base64 data cap: data frames are binary');
   assert.equal(HUB_DEFAULT_PORT, WIRE.hub.HUB_DEFAULT_PORT);
 });
 
@@ -66,16 +66,17 @@ test('encodeFrame writes the vectors\' exact bytes', () => {
 });
 
 // Invariant: the decoder reassembles split and coalesced input, refuses a header over the max before the body
-// arrives (LIMIT) and a zero length or non-JSON body (PROTOCOL), and yields the frames before a bad one.
+// arrives (LIMIT) and a zero length or non-JSON body (PROTOCOL), and yields the frames before a bad one. A length
+// word with bit 31 set is a binary frame, capped by binaryMax (0, the default, refuses every one) and never parsed.
 test('the decoder reproduces the decode vectors', () => {
   for (const c of vector('frames').decode) {
-    const d = createDecoder({ maxFrame: c.maxFrame });
+    const d = createDecoder({ maxFrame: c.maxFrame, ...(c.binaryMax !== undefined ? { binaryMax: c.binaryMax } : {}) });
     const got = [];
     let error = null;
     try {
       for (const chunk of c.chunks) {
         d.push(hex(chunk));
-        for (let f = d.next(); f !== null; f = d.next()) got.push(f);
+        for (let f = d.next(); f !== null; f = d.next()) got.push(f instanceof BinaryFrame ? { binary: f.body.toString('hex') } : f);
       }
     } catch (err) {
       assert.ok(err instanceof FrameError, c.name);
@@ -102,6 +103,30 @@ test('parseHubFrame reproduces the parseHub vectors', () => {
       got = { error: err.code };
     }
     assert.deepEqual(got, expandDeep(c.expect), c.name);
+  }
+});
+
+// A parseHubData vector's body, and its expected frame with `b` as {hex}.
+const fillHex = ({ byte, n }) => byte.repeat(n);
+const dataBody = (c) => hex(c.hex ?? `${c.id}${fillHex(c.fill)}`);
+const expectedData = (e) => (e.frame?.b?.fill ? { frame: { ...e.frame, b: { hex: fillHex(e.frame.b.fill) } } } : e);
+
+// Invariant: a binary hub `data` frame is exactly [length word with bit 31 | 4 + n][u32 stream id][n raw bytes]: no
+// base64, the same bytes from every hub.
+test('encodeHubData writes the vectors\' exact bytes', () => {
+  for (const c of vector('frames').encodeHubData) assert.equal(encodeHubData(c.s, hex(c.payload)).toString('hex'), c.hex, c.name);
+});
+
+// Invariant: a binary data body is a stream id 1..STREAM_ID_MAX and 1..HUB_CHUNK_BYTES opaque bytes, accepted only
+// where the role's phase lists `data`; anything else is PROTOCOL.
+test('parseHubData reproduces the parseHubData vectors', () => {
+  for (const c of vector('frames').parseHubData) {
+    let got;
+    try { got = { frame: plain(parseHubData(dataBody(c), c.role, c.phase)) }; } catch (err) {
+      assert.ok(err instanceof FrameError, `${c.name}: ${err}`);
+      got = { error: err.code };
+    }
+    assert.deepEqual(got, expectedData(c.expect), c.name);
   }
 });
 

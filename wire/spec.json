@@ -31,7 +31,8 @@
   "frames": {
     "TCP_HELLO_FRAME_MAX": 8192,
     "TCP_MAX_IDENTITIES": 16,
-    "HELLO_VERSION": 2,
+    "HELLO_VERSION": 3,
+    "BINARY_FLAG": 2147483648,
     "HELLO_KINDS": ["endpoint", "hub"],
     "BYE_REASONS": ["PROOF", "PROTOCOL", "DUPLICATE", "LIMIT", "STOP"],
     "NONCE_RE": "^[0-9a-f]{64}$",
@@ -46,12 +47,13 @@
   "hubLink": {
     "HUB_CHUNK_BYTES": 65536,
     "HUB_FRAME_MAX": 131072,
+    "HUB_DATA_ID_BYTES": 4,
+    "STREAM_ID_MAX": 4294967295,
     "HUB_CLOSE_REASONS": ["ABSENT", "GONE", "CLOSED", "LIMIT"],
     "frames": {
       "register": { "fields": { "ids": "ids" } },
       "open": { "fields": { "s": "oddStreamId", "to": "fp" } },
       "incoming": { "fields": { "s": "evenStreamId" } },
-      "data": { "fields": { "s": "streamId", "b": "chunk" } },
       "announce": { "fields": { "rec": "announce" } },
       "peer": { "fields": { "fp": "fp", "rec": "announceOrNull" } },
       "gone": { "fields": { "fp": "fp" } }

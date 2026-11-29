@@ -128,7 +128,7 @@ Network mode is the endpoint core (`endpoint.js`) with **links**: an optional li
 Each attempt:
 
 1. **Precheck:** a connection whose kind is not known to be a hub needs a free session slot (`canDial()`); a hub link takes none.
-2. `connect({host, port})`, then **the greeting** (`greeting.js`): send this install's `hello` (kind `endpoint`) and read the far end's. Anything but a v2 `hello` of a known kind fails the attempt `CONNECTION_PROTOCOL`; nothing within `TCP_HANDSHAKE_MS`, `CONNECTION_TIMEOUT`.
+2. `connect({host, port})`, then **the greeting** (`greeting.js`): send this install's `hello` (kind `endpoint`) and read the far end's. Anything but a `hello` of `HELLO_VERSION` and a known kind fails the attempt `CONNECTION_PROTOCOL`; nothing within `TCP_HANDSHAKE_MS`, `CONNECTION_TIMEOUT`.
 3. **Peer mode** (the far end said `endpoint`): an untargeted `dial` session (`target: null`, `via: 'direct'`) on the greeted socket. It accepts whoever proves there, except this install's own identities (a connection to its own listener fails `CONNECTION_REFUSED`). Up once the session is ready.
 4. **Hub mode** (the far end said `hub`): a hub-link client (`hubConn.js`) registers every identity; up on `ok` ([hub.md → The hub mode of a connection](hub.md#the-hub-mode-of-a-connection)).
 
