@@ -284,9 +284,8 @@ test('memoryPush: an offline recipient gets the record from the outbox on peerOn
 
 // ---- files ----
 
-// Which implementations carry file bytes. Network mode has no file channel yet: every fetch there waits
-// (FILE_WAITING), and the engine keeps the request.
-const CARRIES_FILES = { fileShare: true, memoryPush: true, direct: false, hub: false, mixed: false };
+// Every implementation carries file bytes.
+const CARRIES_FILES = { fileShare: true, memoryPush: true, direct: true, hub: true, mixed: true };
 
 const sha256Of = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 async function collect(iterable) {

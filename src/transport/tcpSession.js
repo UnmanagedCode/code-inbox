@@ -1,4 +1,4 @@
-import { FrameError, HELLO_VERSION, TCP_FRAME_MAX, TCP_HELLO_FRAME_MAX, createDecoder, encodeFrame, parseFrame } from './frames.js';
+import { BinaryFrame, FILE_CHUNK_BYTES, FILE_DATA_ID_BYTES, FrameError, HELLO_VERSION, TCP_FRAME_MAX, TCP_HELLO_FRAME_MAX, createDecoder, encodeFrame, parseFileData, parseFrame } from './frames.js';
 import { WIRE } from '../wire.js';
 import { boundFps, dialBound, makeProofs, newHandshakeNonce, verifyProofs } from './handshake.js';
 
@@ -40,11 +40,14 @@ const RESPONSE_OF = { pull: 'recs' };
  *                                                    paused socket; the session proves at once, then resumes it
  * @param {(fp: string) => boolean} o.isAttached
  * @param {(session) => void} o.onReady
- * @param {(session, frame) => Promise<void>} o.onFrame   rec / pull, `from` proven and `to` attached
+ * @param {(session, frame) => Promise<void>} o.onFrame   rec / pull / the file channel's JSON frames, `from` proven and
+ *                                                    `to` attached
+ * @param {(session, frame) => void} [o.onFileData]   a binary `fdata` {id, b}, in order with the JSON frames. It names
+ *                                                    no identity: its id is a transfer this endpoint opened
  * @param {() => void} o.onDropped                    a frame addressed to an unattached identity
  * @param {(session) => void} o.onClose               once, when the session ends (ready or not)
  */
-export function createSession({ socket, role, signers, target = null, via, greeted = null, isAttached, limits, schedule, onReady, onFrame, onDropped, onClose, log }) {
+export function createSession({ socket, role, signers, target = null, via, greeted = null, isAttached, limits, schedule, onReady, onFrame, onFileData = () => {}, onDropped, onClose, log }) {
   const localFps = signers.map((s) => s.fp);
   const decoder = createDecoder({ maxFrame: TCP_HELLO_FRAME_MAX });
   const myNonce = greeted ? greeted.myNonce : newHandshakeNonce();
@@ -75,14 +78,21 @@ export function createSession({ socket, role, signers, target = null, via, greet
     // Resolves once the session has ended.
     whenClosed: new Promise((r) => { settleClosed = r; }),
     write: (frame) => session.ready && send(frame),
+    // An encoded binary frame (the file channel's `fdata`), under the same write-buffer cap as `write`. Only
+    // socket.write, writableLength and destroy: any byte pipe a session runs on can carry it.
+    writeBytes: (buf) => session.ready && sendBytes(buf),
     request,
     close,
     destroy,
   };
 
   function send(frame) {
+    return sendBytes(encodeFrame(frame));
+  }
+
+  function sendBytes(buf) {
     if (session.closed || socket.destroyed) return false;
-    socket.write(encodeFrame(frame));
+    socket.write(buf);
     if (socket.writableLength > limits.writeBufferMax) { destroy(); return false; }
     return true;
   }
@@ -133,6 +143,7 @@ export function createSession({ socket, role, signers, target = null, via, greet
     phase = 'ready';
     session.ready = true;
     decoder.setMax(TCP_FRAME_MAX);
+    decoder.setBinaryMax(FILE_DATA_ID_BYTES + (limits.fileChunkBytes ?? FILE_CHUNK_BYTES)); // `fdata`, ready only
     cancel('handshake');
     armIdle();
     const ping = () => { send({ t: 'ping' }); timers.ping = schedule(ping, limits.pingMs); };
@@ -181,6 +192,7 @@ export function createSession({ socket, role, signers, target = null, via, greet
   }
 
   async function handle(f) {
+    if (f.t === 'fdata') { onFileData(session, f); return; }
     if (f.t === 'ping') { send({ t: 'pong' }); return; }
     if (f.t === 'pong') return;
     if (f.t === 'bye') { ending('peer', f.reason); destroy(); return; }
@@ -222,7 +234,8 @@ export function createSession({ socket, role, signers, target = null, via, greet
       let completed = false;
       for (let obj; !session.closed && (obj = decoder.next()) !== null;) {
         completed = true;
-        const f = parseFrame(obj, phase);
+        // A binary frame only passes the decoder once ready (its binary limit is 0 before).
+        const f = obj instanceof BinaryFrame ? parseFileData(obj.body) : parseFrame(obj, phase);
         if (!session.ready) { handshake(f); continue; }
         queue.push(f);
         if (queue.length >= limits.inboundQueue && !paused) { paused = true; socket.pause(); }

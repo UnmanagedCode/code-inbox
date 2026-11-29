@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ANNOUNCE_MAX_BYTES, RECORD_MAX_BYTES } from '../src/records.js';
+import { ANNOUNCE_MAX_BYTES, FILE_MAX_BYTES, RECORD_MAX_BYTES } from '../src/records.js';
 import {
-  BinaryFrame, HELLO_VERSION, HUB_BINARY_MAX, HUB_CHUNK_BYTES, STREAM_ID_MAX, TCP_FRAME_MAX, TCP_HELLO_FRAME_MAX, TCP_MAX_IDENTITIES,
-  TCP_PULL_ROUTES_MAX, createDecoder, encodeFrame, encodeHubData, parseFrame, parseGreeting, parseHubData, parseHubFrame,
+  BinaryFrame, FILE_CHUNK_BYTES, HELLO_VERSION, HUB_BINARY_MAX, HUB_CHUNK_BYTES, STREAM_ID_MAX, TCP_FRAME_MAX, TCP_HELLO_FRAME_MAX, TCP_MAX_IDENTITIES,
+  TCP_PULL_ROUTES_MAX, createDecoder, encodeFileData, encodeFrame, encodeHubData, parseFileData, parseFrame, parseGreeting, parseHubData, parseHubFrame,
 } from '../src/transport/frames.js';
 
 const FP = 'a'.repeat(64);
@@ -14,6 +14,7 @@ const DIR = { kind: 'directory' };
 const REC = b64(100);
 
 const NONCE = 'c'.repeat(64);
+const FGET = { t: 'fget', id: 1, from: FP, to: FP2, route: { kind: 'inbox', id: '1'.repeat(32) }, msg: '2'.repeat(32), sha256: 'd'.repeat(64), offset: 0, credit: 1024 };
 const hello = (kind, extra = {}) => ({ t: 'hello', v: HELLO_VERSION, nonce: NONCE, kind, ...extra });
 const drain = (d) => { const out = []; for (let f; (f = d.next()) !== null;) out.push(f); return out; };
 
@@ -51,11 +52,31 @@ test('the decoder reassembles split and coalesced frames and rejects each schema
       ['ready', { t: 'recs', id: 1, from: FP, to: FP2, routes: [{ route: DIR, status: 'denied' }] }],
       ['ready', { t: 'ping' }],
       ['hello', { t: 'bye', reason: 'PROOF' }],
+      ['ready', FGET],
+      ['ready', { ...FGET, offset: FILE_MAX_BYTES, id: STREAM_ID_MAX }],
+      ['ready', { t: 'fack', id: 1, from: FP, to: FP2, credit: 65536 }],
+      ['ready', { t: 'fend', id: 1, from: FP, to: FP2, status: 'ok' }],
+      ['ready', { t: 'fend', id: 1, from: FP, to: FP2, status: 'absent' }],
+      ['ready', { t: 'fcancel', id: 1, from: FP, to: FP2 }],
     ];
     for (const [phase, f] of valid) assert.doesNotThrow(() => parseFrame(f, phase), `${phase} ${f.t}`);
     assert.deepEqual(parseFrame({ t: 'rec', from: FP, to: FP2, route: DIR, rec: REC }, 'ready').rec, Buffer.alloc(100, 1));
 
     const invalid = [
+      ['ok', FGET, 'a file frame before ready'],
+      ['ready', { ...FGET, id: 0 }, 'fget id 0'],
+      ['ready', { ...FGET, id: STREAM_ID_MAX + 1 }, 'fget id past STREAM_ID_MAX'],
+      ['ready', { ...FGET, sha256: 'A'.repeat(64) }, 'an uppercase sha256'],
+      ['ready', { ...FGET, msg: 'x' }, 'a msg that is no record id'],
+      ['ready', { ...FGET, offset: -1 }, 'a negative offset'],
+      ['ready', { ...FGET, offset: FILE_MAX_BYTES + 1 }, 'an offset past FILE_MAX_BYTES'],
+      ['ready', { ...FGET, credit: 0 }, 'no credit'],
+      ['ready', { ...FGET, route: { kind: 'inbox' } }, 'an invalid route'],
+      ['ready', { ...FGET, x: 1 }, 'fget with an extra key'],
+      ['ready', { t: 'fack', id: 1, from: FP, to: FP2, credit: 1.5 }, 'a fractional credit'],
+      ['ready', { t: 'fend', id: 1, from: FP, to: FP2, status: 'done' }, 'an unknown fend status'],
+      ['ready', { t: 'fcancel', id: 1, from: FP, to: 'x' }, 'fcancel to a non-fingerprint'],
+      ['ready', { t: 'fdata', id: 1, b: 'AA' }, 'a JSON fdata: fdata is binary'],
       ['ready', hello('endpoint'), 'a handshake frame after ready'],
       ['hello', { t: 'rec', from: FP, to: FP2, route: DIR, rec: REC }, 'a session frame before ready'],
       ['prove-dial', { t: 'pull', id: 1, from: FP, to: FP2, routes: [{ route: DIR, since: 0 }] }, 'a pull before ready'],
@@ -205,4 +226,18 @@ test('encodeHubData and parseHubData round-trip through the decoder', () => {
   const f = parseHubData(got.body, 'client', 'ready');
   assert.deepEqual([f.t, f.s, f.b.equals(payload)], ['data', 7, true]);
   assert.throws(() => parseHubData(got.body, 'hub', 'register'), { code: 'PROTOCOL' });
+});
+
+// Invariant: an fdata frame is one Buffer [length word | bit 31][u32 id][bytes], read back as the same id and bytes;
+// an id of 0 or an empty payload is PROTOCOL; a whole chunk's frame is one hub data payload.
+test('encodeFileData and parseFileData round-trip; id 0 and an empty payload are refused', () => {
+  const payload = Buffer.alloc(FILE_CHUNK_BYTES, 9);
+  const frame = encodeFileData(42, payload);
+  assert.equal(frame.length, HUB_CHUNK_BYTES);
+  const d = createDecoder({ maxFrame: TCP_FRAME_MAX, binaryMax: 4 + FILE_CHUNK_BYTES });
+  d.push(frame);
+  const f = parseFileData(d.next().body);
+  assert.deepEqual([f.t, f.id, f.b.equals(payload)], ['fdata', 42, true]);
+  assert.throws(() => parseFileData(Buffer.from([0, 0, 0, 0, 1])), { code: 'PROTOCOL' });
+  assert.throws(() => parseFileData(Buffer.from([0, 0, 0, 1])), { code: 'PROTOCOL' });
 });

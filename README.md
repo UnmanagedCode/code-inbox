@@ -96,6 +96,7 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 | `FILE_MAX_BYTES`, `FILE_NAME_RE`, `FILE_NAME_MAX_BYTES`, `SHA256_RE` | `wire/spec.json` (exported by `src/records.js`) | A file's size cap, its name's syntax and UTF-8 length, its sha256 form |
 | `SHARE_POLL_MS` | `src/transport/fileShare.js` | How often the share is scanned, and an unpublished file's copy retried |
 | `SHARE_FILE_CHUNK_BYTES` | `src/transport/fileShare.js` | The bytes one read or write of a file copy or fetch on the share moves |
+| `FILE_CHUNK_BYTES`, `FILE_WINDOW_BYTES`, `FILE_STALL_MS` | `src/transport/fileChannel.js` (`FILE_CHUNK_BYTES` derived in `src/transport/frames.js`) | Network file transfer: bytes per binary `fdata` frame (one hub `data` payload); bytes one transfer may have in flight; how long a fetch waits for data before it gives up for now |
 | `FILE_RETRY_MS`, `FILE_FETCHES_MAX` | `src/files.js` | How often a fetch waiting for its sender is retried (besides when the sender comes online); fetches at once (one per sender) |
 | `ANNOUNCE_MAX_BYTES` | `wire/spec.json` (exported by `src/records.js`) | An announce record's size: announces are held in memory and broadcast by hubs |
 | `TCP_DEFAULT_PORT`, `CONNECTIONS_MAX` | `src/transport/network.js` | Default listen port (the host defaults to `127.0.0.1`); configured connections |
@@ -148,7 +149,7 @@ node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- -
 - **A shared inbox depends on its owner.** Members connected only to the owner receive each other's messages through it; the owner can withhold records (gaps show as pending messages) but never forge or alter them.
 - **Strangers' names are not kept.** Announces live in memory; only contacts' and counterparties' names survive a restart.
 - **A file uploaded through the page must arrive within cc's request timeout.** cc's HTTP server, which proxies the page's requests to this backend, keeps Node's default `http.Server` `requestTimeout` (300 s in Node 24); an upload still arriving then is cut off with a 408. At that bound a file of `FILE_MAX_BYTES` needs a sustained upload rate of about 3.6 MB/s from the browser to cc. Agents sending by `path` and downloads are not affected.
-- **Network mode carries no file bytes yet.** File messages arrive, but a fetch waits; on the file share files are fetched.
+- **A file comes only from its sender.** In network mode the sender must be reachable when a receiver fetches (directly or through a common hub; a fetch waits until it is); a member connected only to a shared inbox's owner cannot fetch another member's file. Files, like records, travel unencrypted.
 - **A file costs local disk.** Each install keeps one copy per sha256 of every file it holds (its own sent files included), until no valid message in its inboxes cites it; a receiver holds a file only once it has fetched it.
 - **Notification needs the backend running.** Without Auto-start (cc's Settings → Plugins), mail that arrives while the backend is not running reaches its operator once the plugin starts; it is not lost, because the watermarks persist.
 - **Mail routed to None is never notified.** It stays unread; an inbox on (default) while the default is None is routed to None.

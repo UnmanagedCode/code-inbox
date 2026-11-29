@@ -229,7 +229,7 @@ Owned by `src/transport/frames.js` (framing, schemas, limits), `src/transport/ha
 ### Framing
 
 - Every frame: a 4-byte unsigned big-endian **length word**, then that many bytes. With bit 31 clear (`BINARY_FLAG`, `wire/spec.json` → `frames`) the body is UTF-8 JSON: one object with a string `t`. With bit 31 set the frame is **binary**: its length is the low 31 bits, and its body raw bytes whose layout the link defines (on a hub link, `data`: [Hub link wire format](#hub-link-wire-format)).
-- A decoder has a JSON limit and a binary limit (`createDecoder({maxFrame, binaryMax})`, `setMax`, `setBinaryMax`). A binary limit of 0, the default, refuses every binary frame (`LIMIT`). An endpoint session takes no binary frame yet: its binary limit stays 0.
+- A decoder has a JSON limit and a binary limit (`createDecoder({maxFrame, binaryMax})`, `setMax`, `setBinaryMax`). A binary limit of 0, the default, refuses every binary frame (`LIMIT`). An endpoint session takes one binary frame, the file channel's `fdata`, and only once ready: its binary limit is then `FILE_DATA_ID_BYTES` + `fileChunkBytes` ([File channel](#file-channel)), 0 before.
 - A length above the current phase's limit closes the connection as soon as the 4 header bytes arrive, before any body is buffered. A zero length, invalid JSON, an unknown `t`, a frame the phase does not allow, or any schema failure closes the session, after `bye {reason}` where possible.
 - Every frame is checked against an exact schema: exactly the keys listed, fingerprints matching `FP_RE`, routes passing `isRoute`, ids and seqs safe integers, bounded arrays, record bytes as canonical base64url decoding to 1..`RECORD_MAX_BYTES` bytes.
 
@@ -288,10 +288,30 @@ proofBytes(role, proverNonce, verifierNonce, bound) = PROOF_DOMAIN ‖ utf8(JSON
 | `rec` | `from, to, route, rec` | Push one record. Offered to `to` with writer `from` if `route` is in `to`'s interest; dropped and counted otherwise. On session ready (and on every Announce) each side pushes its announces this way, on the `directory` route. On a shared inbox, its owner pushes a co-member's `msg` this way with `from` = the owner ([transport.md → Owner relay](transport.md#owner-relay)) |
 | `pull` | `id, from, to, routes:[{route, since}]` | Ask `to` for the records **`to` serves** on these routes with seq > `since`: its own, plus, on a shared inbox `to` owns, every record it accepted there, except the asker's own. Names only routes `to` could serve by the asker's own state ([transport.md → Announces, pulls and cursors](transport.md#announces-pulls-and-cursors)) |
 | `recs` | `id, from, to, routes:[{route, status:'ok', recs:[{seq, rec}], more, head} \| {route, status:'denied'}]` | Answer to `pull`: `from` is the pull's `to`, only routes it asked for, seqs ascending: the server's acceptance seqs over what it serves on that route. A denied route is exactly `{route, status:'denied'}`: no `head`, so it reveals nothing of what the server holds. Routes the budget did not reach get `recs:[]`, `more:true`. `head` is the server's highest acceptance seq. The `directory` route serves `inbox-create` records only |
+| `fget`, `fack`, `fend`, `fcancel`, binary `fdata` | [File channel](#file-channel) | The bytes of a file a message carries |
 | `ping` / `pong` | — | Keepalive every `TCP_PING_MS` |
 | `bye` | `reason`: `PROOF`, `PROTOCOL`, `DUPLICATE`, `LIMIT`, `STOP` | Sent before a deliberate close |
 
 No frame asks about, or names, any identity other than the session's two proven parties: any other `t` is `bye PROTOCOL`. The records served on a shared inbox may be co-members' records, but only to a current member, who already sees the member list.
+
+### File channel
+
+The bytes of a file a message carries, from the message's signer (the only source) to a member who asks, inside an ordinary ready session: direct, or a hub stream. Owned by `src/transport/fileChannel.js` (serving, fetching, credit), `src/transport/frames.js` (schemas, `encodeFileData`, `parseFileData`) and `src/transport/tcpSession.js` (`writeBytes`, in-order delivery). Endpoint-only: no hub parses these frames.
+
+| `t` | Encoding, fields | Direction | Meaning |
+|---|---|---|---|
+| `fget` | JSON: `id, from, to, route, msg, sha256, offset, credit` | fetcher → sender | Send `sha256`, the file of `to`'s message `msg` on `route`, from byte `offset`. `credit`: the bytes the sender may send before more are granted |
+| `fack` | JSON: `id, from, to, credit` | fetcher → sender | `credit` more bytes may be sent: the fetcher has written that many |
+| `fdata` | binary: `[length word: BINARY_FLAG + 4 + n][u32 big-endian id][n raw bytes]` | sender → fetcher | The next n bytes in order, 1 ≤ n ≤ `fileChunkBytes`. It names no identity: `id` is a transfer the session's fetcher opened. An `fdata` for no open transfer (it raced a cancel) is dropped and counted |
+| `fend` | JSON: `id, from, to, status: 'ok' \| 'absent'` | sender → fetcher | `ok`: the last byte was sent. `absent`: not served: not offered now (never sent, deleted, withdrawn mid-transfer), another sha256, an offset past the end, or the fetcher may not read the route (`mayRead`). One status for all, saying nothing more |
+| `fcancel` | JSON: `id, from, to` | fetcher → sender | Stop: the sender closes its file |
+
+- **Fields:** `id` 1..`STREAM_ID_MAX`, chosen by the fetcher and unique on the session; `msg` by `ID_RE`; `sha256` by `SHA256_RE`; `offset` 0..`FILE_MAX_BYTES`; `credit` a safe integer ≥ 1; `route` passes `isRoute`. `from` proven and `to` attached, as every session frame; `fdata` is bound by its `id` instead. Frames arrive in order, so `fend ok` follows the last `fdata`.
+- **Constants** (`fileChannel.js`, injectable through the endpoint's `limits` as `fileChunkBytes`, `fileWindowBytes`, `fileStallMs`): `FILE_DATA_ID_BYTES`; `FILE_CHUNK_BYTES` = `HUB_CHUNK_BYTES` − 4 − `FILE_DATA_ID_BYTES` (defined in `frames.js`), so one whole `fdata` frame is exactly one hub `data` payload; `FILE_WINDOW_BYTES`; `FILE_STALL_MS` = `TCP_REQUEST_MS`.
+- **Credit:** the fetcher's first `credit` is at most `fileWindowBytes`. It acknowledges bytes only once its consumer has written them, in `fack`s of at least half a window. The sender never has more than `fileWindowBytes` sent and unacknowledged, whatever the fetcher grants. So a transfer has at most one window in flight anywhere: sender socket, hub buffers, a paused stream, the fetcher's queue.
+- **The budget:** with W = `FILE_WINDOW_BYTES`, the file frames in flight are Wf = W + ⌈W / `FILE_CHUNK_BYTES`⌉ · 8; with the largest JSON frame beside them, E = Wf + `TCP_FRAME_MAX` must fit `TCP_WRITE_BUFFER_MAX`, and the same as hub `data` frames, H = E + ⌈E / `HUB_CHUNK_BYTES`⌉ · 8, must fit `HUB_WRITE_BUFFER_MAX` and `HUB_STREAM_BUFFER_MAX`. Pinned by "the file window and a full frame fit every per-stream buffer" (`tests/fileChannel.test.mjs`), computed from the exported constants. So neither hub needs to know about files.
+- **Ending:** the fetcher gives up for now (`FILE_WAITING`, and `fcancel`) when its session closes or no `fdata` comes for `fileStallMs` while it has credit outstanding; the file store resumes by offset on the next session. `fend absent` is `FILE_ABSENT`. Leaving the fetch sends `fcancel`.
+- **Wire overhead:** 8 bytes per chunk direct, 16 through a hub, plus one `fack` per half window back.
 
 ### Addresses
 

@@ -813,3 +813,70 @@ test('the hub imports nothing of the plugin host', () => {
   const host = ['server.js', ...['engine', 'store', 'state', 'routes', 'http', 'mcp', 'notifier', 'cc', 'config'].map((m) => path.join('src', `${m}.js`))];
   assert.deepEqual(reached.filter((f) => host.includes(f)), []);
 });
+
+// ---- files through a hub ----
+
+// An endpoint (no engine) on the hub at `addr`, with `contacts` to dial through it.
+async function hubEndpoint(t, addr, { contacts = [], limits } = {}) {
+  const identity = await newIdentity();
+  const e = createNetworkEndpoint({ listen: null, connections: [addr], limits, syncMs: 3_600_000, log: silentLog });
+  const transport = e.attach({ identity: proofSigner(identity), view: { ...stubView({ contacts }), mayRead: () => true }, cursors: memCursors() });
+  const sink = stubSink();
+  await transport.start(sink);
+  t.after(() => e.close());
+  await waitFor(() => e.stats().connections[0]?.state === 'up', 'registered on the hub');
+  return { identity, fp: identity.fp, e, transport, sink };
+}
+
+// Invariant (the file credit keeps the hub unchanged, both hubs): files streamed through a hub to a receiver that
+// does not read stop at each transfer's credit window: no stream is closed LIMIT, no frame is dropped, and the hub holds
+// at most the windows plus framing toward the receiver. Records beside them still get through, and once the receiver
+// reads again both files arrive whole.
+eachHub('a file streamed through the hub to a corked receiver stops at the credit window and never closes the stream', async (t, impl) => {
+  const { hub, addr, accepted } = await impl.start(t);
+  const limits = { fileChunkBytes: 16 * 1024, fileWindowBytes: 256 * 1024, fileStallMs: 60_000 };
+  const ids = [await newIdentity(), await newIdentity()];
+  const R = await hubEndpoint(t, addr, { contacts: ids.map((x) => x.fp), limits });
+  const senders = [];
+  for (const id of ids) {
+    const identity = id;
+    const e = createNetworkEndpoint({ listen: null, connections: [addr], limits, syncMs: 3_600_000, log: silentLog });
+    const transport = e.attach({ identity: proofSigner(identity), view: { ...stubView(), mayRead: () => true }, cursors: memCursors() });
+    await transport.start(stubSink());
+    t.after(() => e.close());
+    await waitFor(() => e.stats().connections[0]?.state === 'up', 'a sender registered');
+    const bytes = crypto.randomBytes(8 * 1024 * 1024);
+    const file = path.join(tmpDir(), 'blob');
+    fs.writeFileSync(file, bytes);
+    const offer = { route: { kind: 'inbox', id: '1'.repeat(32) }, msg: crypto.randomBytes(16).toString('hex'), sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length, path: file };
+    transport.setOffers([offer]);
+    senders.push({ identity, fp: identity.fp, e, transport, bytes, offer });
+  }
+  await waitFor(async () => { await R.transport.sync(); return R.e.stats().sessions.length === 2; }, 'a session to each sender', 5000);
+  const dropped = (await hub.stats()).dropped;
+  await accepted[0].cork();
+  const fetches = senders.map((s) => (async () => {
+    const parts = [];
+    for await (const c of R.transport.fetchFile({ route: s.offer.route, from: s.fp, msg: s.offer.msg, sha256: s.offer.sha256, size: s.offer.size, offset: 0 })) parts.push(Buffer.from(c));
+    return Buffer.concat(parts);
+  })());
+  for (const s of senders) await waitFor(() => s.e.stats().files.inFlightMax === limits.fileWindowBytes, 'each sender at its window');
+  R.transport.setInterest([{ kind: 'directory' }]);
+  const rec = encodeRecord(senders[0].identity, { type: 'announce', signer: senders[0].fp, ts: Date.now(), name: 'sender' }).bytes;
+  await senders[0].transport.send(rec, { route: { kind: 'directory' }, to: [R.fp] });
+  await new Promise((r) => setTimeout(r, 100));
+  const frames = (n) => Math.ceil(n / limits.fileChunkBytes) * (8 + 8);
+  const bound = 2 * (limits.fileWindowBytes + frames(limits.fileWindowBytes)) + 64 * 1024;
+  const held = await accepted[0].writableLength();
+  assert.ok(held <= bound, `the hub holds ${held} bytes toward the receiver; bound ${bound}`);
+  assert.ok(held >= limits.fileWindowBytes, `the cork held the transfers (${held} bytes)`);
+  assert.equal(R.e.stats().files.fetching, 2, 'both fetches wait on the cork');
+  for (const s of senders) assert.equal(s.e.stats().files.inFlightMax, limits.fileWindowBytes, 'never past the window');
+  assert.equal((await hub.stats()).dropped, dropped, 'no frame dropped');
+  assert.equal(R.e.stats().sessions.length, 2, 'no stream closed');
+  await accepted[0].uncork();
+  const got = await Promise.all(fetches);
+  senders.forEach((s, i) => assert.ok(got[i].equals(s.bytes), `file ${i} whole`));
+  await waitFor(() => R.sink.records.some((r) => Buffer.from(r.bytes).equals(rec)), 'the record beside the transfers');
+  assert.equal(R.e.stats().sessions.length, 2);
+});

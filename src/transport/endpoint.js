@@ -1,6 +1,7 @@
 import { CodedError } from '../errors.js';
 import { TCP_BATCH_BYTES, TCP_MAX_IDENTITIES, TCP_PULL_ROUTES_MAX } from './frames.js';
 import { routeKey } from './index.js';
+import { FILE_LIMITS, createFileChannel } from './fileChannel.js';
 import { SESSION_LIMITS, createSession } from './tcpSession.js';
 
 // The network endpoint core (docs/transport.md → Network endpoint). Peers are addressed by fingerprint; one endpoint
@@ -19,6 +20,7 @@ export const TCP_REDIAL_MAX_MS = 5 * 60_000;
 
 export const ENDPOINT_LIMITS = {
   ...SESSION_LIMITS,
+  ...FILE_LIMITS,
   maxConnections: TCP_MAX_CONNECTIONS,
   maxHandshaking: TCP_MAX_HANDSHAKING,
   redialMinMs: TCP_REDIAL_MIN_MS,
@@ -32,6 +34,10 @@ export const defaultSchedule = (fn, ms) => {
 };
 
 const minFp = (fps) => [...fps].sort()[0];
+const FILE_FRAMES = new Set(['fget', 'fack', 'fend', 'fcancel']);
+
+// A fetch that cannot start now: the sender has no session.
+async function* waiting() { throw new CodedError('FILE_WAITING', 'the sender is not reachable now'); }
 
 /**
  * @typedef {object} Link
@@ -58,6 +64,8 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
   const pool = new Map(); // remote fp → ready session
   const counters = { handshakeFailures: 0, dropped: 0 };
   let order = 0;
+  // The file channel (fileChannel.js): bytes of files messages carry, inside the sessions.
+  const channel = createFileChannel({ lim, schedule, log });
 
   const handshaking = () => [...sessions].filter((s) => !s.ready).length;
   const readySessions = () => [...new Set(pool.values())];
@@ -73,6 +81,7 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
       isAttached: (fp) => bindings.has(fp),
       onReady,
       onFrame,
+      onFileData: channel.onFileData,
       onDropped: () => { counters.dropped += 1; },
       onClose: onClosed,
     });
@@ -115,6 +124,7 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
 
   function onClosed(s) {
     sessions.delete(s);
+    channel.closeSession(s);
     if (!s.ready) counters.handshakeFailures += 1;
     for (const fp of s.remote) {
       if (pool.get(fp) !== s) continue;
@@ -126,6 +136,7 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
 
   async function onFrame(s, f) {
     const b = bindings.get(f.to);
+    if (FILE_FRAMES.has(f.t)) { await channel.onFrame(s, b, f); return; }
     if (f.t === 'rec') {
       if (!b.sink || !b.interest.has(routeKey(f.route))) { counters.dropped += 1; return; }
       await b.sink.record({ route: f.route, writer: f.from, bytes: f.rec });
@@ -286,7 +297,7 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
   }
 
   function attach({ identity, view, cursors }) {
-    const b = { fp: identity.fp, signer: identity, view, cursors, sink: null, announce: null, interest: new Map(), chain: Promise.resolve(), cursorData: {}, timer: null, stopped: false };
+    const b = { fp: identity.fp, signer: identity, view, cursors, sink: null, announce: null, interest: new Map(), offers: new Map(), chain: Promise.resolve(), cursorData: {}, timer: null, stopped: false };
 
     function loop() {
       b.timer = null;
@@ -357,10 +368,20 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
         return { delivered, pending: pendingTo };
       },
       sync: () => queue(b, () => maintain(b)),
-      // Files: the endpoint has no file channel yet. It serves nothing, so every fetch waits (FILE_WAITING) and the
-      // engine keeps the request to retry; nothing is copied anywhere, so nothing is ever being published.
-      setOffers() {},
-      async *fetchFile() { throw new CodedError('FILE_WAITING', 'network mode does not carry files yet'); },
+      // Files: this binding's own files, served over the file channel to the members who ask (only stores: this runs
+      // under the engine lock); an offer that leaves the set ends any transfer of it `absent`.
+      setOffers(list) { channel.offers(b, list, [...sessions]); },
+      // A fetch from the sender's session; without one the sender is dialed through the hubs (not awaited) and the
+      // fetch waits (FILE_WAITING): peerOnline tells the engine when to try again.
+      fetchFile(req) {
+        const s = pool.get(req.from);
+        if (!s || !b.sink) {
+          if (b.sink && !bindings.has(req.from)) void dialHubs(req.from);
+          return waiting();
+        }
+        return channel.fetch(s, b, req);
+      },
+      // Nothing is copied anywhere first: a file is served from its blob.
       publishing: () => ({}),
       // Synchronous up to its return: every link lets go of its port, socket, session or timer before anything is
       // awaited, so a transport started right after can take the port; pending sink calls are never awaited (the
@@ -399,6 +420,8 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
       sessions: [...sessions].filter((s) => s.ready && !s.closed).map((s) => ({ role: s.role, via: s.via, address: s.link?.address ?? null, remote: [...s.remote] })),
       handshakeFailures: counters.handshakeFailures,
       dropped: counters.dropped,
+      // The file channel: transfers served and fetched now, and the most bytes one served transfer had in flight.
+      files: channel.stats(),
     };
   }
 
