@@ -25,7 +25,9 @@ Wire format: [protocol.md → Hub link wire format](protocol.md#hub-link-wire-fo
 
 Exposure is deliberate: bind loopback and front the hub with an SSH tunnel or reverse proxy, or pass `--host`. Installs reach it by adding a connection to its `host:port`; an install may use several hubs, and two installs reach each other through any hub both are connected to.
 
-### Limits (`src/hub/hub.js`, `src/transport/frames.js`)
+### Limits (`wire/spec.json`)
+
+Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, `frames`, `session`, `records`) and exported by `src/hub/hub.js`, `src/transport/frames.js`, `src/transport/tcpSession.js` and `src/records.js`; any hub implementation reads the same file. `HUB_DATA_MAX` is derived from `HUB_CHUNK_BYTES` in code.
 
 | Constant | Bounds |
 |---|---|
@@ -36,7 +38,7 @@ Exposure is deliberate: bind loopback and front the hub with an SSH tunnel or re
 | `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` | the link's **data total**: unflushed stream data toward one link, every end counted, closed streams' still-unflushed bytes included; a `data` that would pass it closes the stream it belongs to (`LIMIT`) |
 | `HUB_CONTROL_BUFFER_MAX` | how far the link's **whole total** (every unflushed byte toward it, data and control frames together) may go beyond the data total. It is not a reserve: a control frame (`incoming`, `close`, `peer`, `gone`, `ping`, `pong`) is admitted while the whole total has room, so control frames may fill data room data does not use. A frame that would pass the whole total is **dropped**, never the link (a `data` frame dropped this way closes its stream, `LIMIT`), except a roster frame (`peer`, `gone`), which **waits** ([The roster](#the-roster)) |
 | `HUB_FRAME_MAX`, `HUB_CHUNK_BYTES`, `HUB_DATA_MAX` | frame size after `ok`; raw bytes per `data`; its base64url length |
-| `ANNOUNCE_MAX_BYTES` (`src/records.js`) | one announce: an `announce` frame's `rec`, a `peer` frame's |
+| `ANNOUNCE_MAX_BYTES` | one announce: an `announce` frame's `rec`, a `peer` frame's |
 | `TCP_HELLO_FRAME_MAX`, `TCP_HANDSHAKE_MS`, `TCP_FRAME_MS`, `TCP_IDLE_MS`, `TCP_PING_MS` | as for endpoint sessions: frame size before `ok`; registration deadline; a partial frame; silence; keepalive |
 
 **Memory bound.** The hub holds at most the whole total, `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` unflushed bytes, toward one link (with the shipped constants, 256 MiB plus 64 KiB), so at most `HUB_MAX_LINKS` times that in all. The bound is reached only by links that stop reading while others send to them. Announces held: at most `HUB_MAX_LINKS` × `TCP_MAX_IDENTITIES` × `ANNOUNCE_MAX_BYTES` (16 MiB with the shipped constants), in memory only. An operator who wants less passes smaller `limits` to `createHub`.
@@ -134,7 +136,7 @@ A configured connection (`src/transport/connection.js`) whose far end says `hell
    - No TLS, no accounts, no allow-list: any key holder can register the fingerprints whose keys it holds.
    - On the client, a connection is saved through `POST api/network` behind the mutating-request guard.
 3. **What an unauthenticated connection can make the hub do:** take one link slot and one handshake slot; generate one nonce and write one `hello`; buffer at most `TCP_HELLO_FRAME_MAX` and parse at most two small frames; run up to `TCP_MAX_IDENTITIES` Ed25519 verifies within `TCP_HANDSHAKE_MS`. It cannot open a stream, give an announce, receive the roster, or cause any signing (the hub has no key) or log line.
-4. **Kept limits** (realistic load): `HUB_MAX_LINKS`, `HUB_MAX_HANDSHAKING` at accept; phase frame limits checked from the header; exact schemas per role and phase; deadlines; `HUB_MAX_STREAMS` per link; `HUB_WRITE_BUFFER_MAX` per stream end, the data total and the whole total per link ([Memory bound](#limits-srchubhubjs-srctransportframesjs)): a receiver that does not keep up loses streams (`LIMIT`) and control notices (dropped), never its link, and its roster entries wait. Client side: the core's session caps apply to streams; `HUB_STREAM_BUFFER_MAX` per paused stream; the session limits inside every stream.
+4. **Kept limits** (realistic load): `HUB_MAX_LINKS`, `HUB_MAX_HANDSHAKING` at accept; phase frame limits checked from the header; exact schemas per role and phase; deadlines; `HUB_MAX_STREAMS` per link; `HUB_WRITE_BUFFER_MAX` per stream end, the data total and the whole total per link ([Memory bound](#limits-wirespecjson)): a receiver that does not keep up loses streams (`LIMIT`) and control notices (dropped), never its link, and its roster entries wait. Client side: the core's session caps apply to streams; `HUB_STREAM_BUFFER_MAX` per paused stream; the session limits inside every stream.
 5. **End to end, whatever the hub does:** the writer is the proven `from` (a misrouted stream fails the target-bound handshake, and a frame whose `from` the remote did not prove closes the session); records and announces are signature-checked; presence never fires `peerOnline`; a registration proof is bound to both nonces and the `hub` role.
 6. **What a hub and its clients see:**
    - every client sees every other client's fingerprint, name (its announce) and online and offline times;

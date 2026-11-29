@@ -88,19 +88,21 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 
 | Constant | Where | Governs |
 |---|---|---|
-| `RECORD_MAX_BYTES`, `BODY_MAX_BYTES`, `NAME_RE` | `src/records.js` | Record size cap, message body cap, name syntax |
+| `RECORD_MAX_BYTES`, `BODY_MAX_BYTES`, `NAME_RE` | `wire/spec.json` (exported by `src/records.js`) | Record size cap, message body cap, name syntax |
 | `SHARE_POLL_MS` | `src/transport/fileShare.js` | How often the share is scanned |
-| `ANNOUNCE_MAX_BYTES` | `src/records.js` | An announce record's size: announces are held in memory and broadcast by hubs |
+| `ANNOUNCE_MAX_BYTES` | `wire/spec.json` (exported by `src/records.js`) | An announce record's size: announces are held in memory and broadcast by hubs |
 | `TCP_DEFAULT_PORT`, `CONNECTIONS_MAX` | `src/transport/network.js` | Default listen port (the host defaults to `127.0.0.1`); configured connections |
 | `TCP_SYNC_MS`, `TCP_MAX_CONNECTIONS`, `TCP_MAX_HANDSHAKING`, `TCP_REDIAL_MIN_MS`, `TCP_REDIAL_MAX_MS` | `src/transport/endpoint.js` | How often connections are maintained, contacts dialed and pulled; session caps; reconnect and hub-dial backoff |
-| `TCP_HELLO_FRAME_MAX`, `TCP_FRAME_MAX`, `TCP_BATCH_BYTES`, `TCP_MAX_IDENTITIES`, `TCP_PULL_ROUTES_MAX` | `src/transport/frames.js` | Endpoint frame sizes and counts |
-| `TCP_HANDSHAKE_MS`, `TCP_FRAME_MS`, `TCP_IDLE_MS`, `TCP_PING_MS`, `TCP_REQUEST_MS`, `TCP_INBOUND_QUEUE`, `TCP_WRITE_BUFFER_MAX` | `src/transport/tcpSession.js` | Session deadlines (the greeting's too), keepalive and buffers |
+| `TCP_HELLO_FRAME_MAX`, `TCP_MAX_IDENTITIES` | `wire/spec.json` (exported by `src/transport/frames.js`) | Frame size before a session is ready; identities per `prove` and endpoint |
+| `TCP_FRAME_MAX`, `TCP_BATCH_BYTES`, `TCP_PULL_ROUTES_MAX` | `src/transport/frames.js` | Endpoint frame sizes and counts |
+| `TCP_HANDSHAKE_MS`, `TCP_FRAME_MS`, `TCP_IDLE_MS`, `TCP_PING_MS` | `wire/spec.json` (exported by `src/transport/tcpSession.js`) | Session deadlines (the greeting's too) and keepalive |
+| `TCP_REQUEST_MS`, `TCP_INBOUND_QUEUE`, `TCP_WRITE_BUFFER_MAX` | `src/transport/tcpSession.js` | Request deadline and session buffers |
 | `NOTIFY_DEBOUNCE_MS`, `NOTIFY_RETRY_MS` | `src/notifier.js` | Burst coalescing; retry while the target is busy or unreachable |
 | `READ_LIMIT_DEFAULT`, `READ_LIMIT_MAX` | `src/engine.js` | `read_messages` page size |
 | `OUTBOX_RETRY_MS` | `src/engine.js` | How often writes waiting in the outbox are re-sent |
 | `TCP_LOOKUP_MS`, `ADDRESS_MAX_CHARS` | `src/transport/addr.js` | How long a host's DNS lookup may take when network settings are checked; a connection address's length |
-| `HUB_DEFAULT_PORT`, `HUB_MAX_LINKS`, `HUB_MAX_HANDSHAKING`, `HUB_MAX_STREAMS`, `HUB_WRITE_BUFFER_MAX`, `HUB_CONTROL_BUFFER_MAX` | `src/hub/hub.js` | The hub's default port (host `127.0.0.1`); link, handshake and per-link stream caps; stream data held toward one stream end; how far a link's whole total (data and control frames) may pass its data total. The hub holds at most `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` toward one link ([docs/hub.md → Limits](docs/hub.md#limits-srchubhubjs-srctransportframesjs)) |
-| `HUB_FRAME_MAX`, `HUB_CHUNK_BYTES` | `src/transport/frames.js` | Hub-link frame size; tunneled bytes per `data` frame |
+| `HUB_DEFAULT_PORT`, `HUB_MAX_LINKS`, `HUB_MAX_HANDSHAKING`, `HUB_MAX_STREAMS`, `HUB_WRITE_BUFFER_MAX`, `HUB_CONTROL_BUFFER_MAX` | `wire/spec.json` (exported by `src/hub/hub.js`) | The hub's default port (host `127.0.0.1`); link, handshake and per-link stream caps; stream data held toward one stream end; how far a link's whole total (data and control frames) may pass its data total. The hub holds at most `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` toward one link ([docs/hub.md → Limits](docs/hub.md#limits-wirespecjson)) |
+| `HUB_FRAME_MAX`, `HUB_CHUNK_BYTES` | `wire/spec.json` (exported by `src/transport/frames.js`) | Hub-link frame size; tunneled bytes per `data` frame |
 | `HUB_STREAM_BUFFER_MAX` | `src/transport/hubLink.js` | Inbound bytes a paused stream holds before it is closed |
 
 ### Run the hub
