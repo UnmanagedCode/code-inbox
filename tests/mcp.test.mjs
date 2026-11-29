@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import path from 'node:path';
 import { IDENTITY_DIR, KEY_FILE, loadIdentity } from '../src/identity.js';
 import { UNTRUSTED_NOTICE } from '../src/mcp.js';
@@ -181,4 +183,58 @@ test('send_message refuses a bad path: FILE_PATH_INVALID; an oversize file: FILE
   assert.equal(await code({ path: path.join(dir, 'big.bin'), body: 7 }), 'BAD_REQUEST');
   assert.equal((await mcpCall(assert, b.mcp, 'send_message', { inbox: 'e'.repeat(32), path: path.join(dir, 'big.bin') }, 'json')).code, 'INBOX_UNKNOWN');
   assert.deepEqual(a.engine.messages(ib), []);
+});
+
+async function filePair(opts = {}) {
+  const shareDir = tmpDir('code-inbox-share-');
+  const a = await makeInstall(shareDir, { name: 'alice', ...opts });
+  const b = await makeInstall(shareDir, { name: 'bob' });
+  await syncAll([a, b]);
+  const { id, inbox } = await a.engine.invite(b.fp);
+  await syncAll([a, b]);
+  await b.engine.respondInvite(id, true);
+  await syncAll([a, b]);
+  return { a, b, inbox, close: async () => { await a.close(); await b.close(); } };
+}
+
+// Invariant: a path that is no regular file is refused without blocking: a FIFO with no writer is refused
+// FILE_PATH_INVALID at once, and any number of them leave the backend's file I/O free (a regular send still
+// completes).
+test('send_message refuses a FIFO without blocking the backend', { timeout: 20_000 }, async (t) => {
+  const { a, inbox, close } = await filePair();
+  t.after(close);
+  const dir = tmpDir();
+  const fifos = [0, 1, 2, 3, 4, 5].map((i) => path.join(dir, `pipe${i}`));
+  for (const f of fifos) execFileSync('mkfifo', [f]);
+  const refusals = await Promise.all(fifos.map(async (f) => (await mcpCall(assert, a.mcp, 'send_message', { inbox, path: f }, 'json')).code));
+  assert.deepEqual(refusals, fifos.map(() => 'FILE_PATH_INVALID'));
+  const sent = await a.engine.sendFile(inbox, { source: Readable.from([Buffer.from('after the pipes')]), name: 'ok.txt' });
+  assert.equal(sent.file.size, 15);
+  assert.deepEqual(a.engine.messages(inbox).map((m) => m.file.name), ['ok.txt']);
+});
+
+// Invariant: the identity key never leaves the install, even through a hard link outside the data dir (which a
+// realpath check cannot see): the opened file's device and inode are checked against the key file's.
+test('send_message refuses a hard link to the identity key: FILE_PATH_INVALID', async (t) => {
+  const { a, inbox, close } = await filePair();
+  t.after(close);
+  const link = path.join(tmpDir(), 'innocent.pem');
+  fs.linkSync(path.join(a.dataDir, IDENTITY_DIR, KEY_FILE), link);
+  assert.equal((await mcpCall(assert, a.mcp, 'send_message', { inbox, path: link }, 'json')).code, 'FILE_PATH_INVALID');
+  assert.deepEqual(a.engine.messages(inbox), []);
+  assert.deepEqual(fs.readdirSync(path.join(a.dataDir, 'files', 'blobs')), []);
+});
+
+// Invariant: a regular file sent by path is read whole and byte-exact across many read chunks (it is opened
+// O_NONBLOCK, which must not change how a regular file reads).
+test('send_message with a path stores a multi-chunk file byte-exact', async (t) => {
+  const { a, inbox, close } = await filePair();
+  t.after(close);
+  const file = path.join(tmpDir(), 'big.bin');
+  const content = crypto.randomBytes(3 * 1024 * 1024 + 17);
+  fs.writeFileSync(file, content);
+  const sent = (await mcpCall(assert, a.mcp, 'send_message', { inbox, path: file }, 'json')).structured;
+  assert.equal(sent.file.size, content.length);
+  assert.equal(sent.file.sha256, crypto.createHash('sha256').update(content).digest('hex'));
+  assert.ok(fs.readFileSync(path.join(a.dataDir, 'files', 'blobs', sent.file.sha256)).equals(content));
 });

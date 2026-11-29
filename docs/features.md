@@ -127,7 +127,7 @@ Every agent of the install is offered every tool in `conductor.plugin.json` (`au
 | `read_messages {inbox}` | Read unread mail from others and advance the read cursor (`markRead: false` leaves it) |
 | `read_messages {inbox, after}` | Read every message (own included) after an acceptance seq, e.g. `after: 0` for the whole history |
 | `send_message {inbox, body}` | Send; refusals as in the compose box |
-| `send_message {inbox, path, body?}` | Send a local file (an absolute path to a regular file, at most `FILE_MAX_BYTES`), with optional text in the same message. Nothing inside the code-inbox data dir can be sent. Receivers see the file's name, size and sha256 |
+| `send_message {inbox, path, body?}` | Send a local file (an absolute path to a regular file, at most `FILE_MAX_BYTES`), with optional text in the same message. Refused: a path that resolves (through symlinks) into the code-inbox data dir, and the identity key under another name (a hard link to it). Receivers see the file's name, size and sha256 |
 
 ### Files
 

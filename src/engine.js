@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createDirectory } from './directory.js';
 import { CodedError } from './errors.js';
 import { createFiles } from './files.js';
-import { formatFingerprint } from './identity.js';
+import { IDENTITY_DIR, formatFingerprint } from './identity.js';
 import { withLock } from './mutex.js';
 import { BODY_MAX_BYTES, FILE_MAX_BYTES, FILE_NAME_MAX_BYTES, FP_RE, ID_RE, NAME_RE, RECORD_MAX_BYTES, decodeCard, decodeRecord, encodeCard, encodeRecord, isFileName, newNonce, personalInboxId, routeFor, sharedInboxId } from './records.js';
 import {
@@ -660,6 +660,22 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     }));
   }
 
+  // Whether `st` (a stat) is one of the identity's files: the same device and inode, so a hard link outside the data
+  // dir, which a realpath check cannot see, is caught too.
+  async function isKeyFile(st) {
+    const dir = path.join(store.dataDir, IDENTITY_DIR);
+    let names;
+    try { names = await fs.readdir(dir); } catch (err) {
+      if (err.code === 'ENOENT') return false;
+      throw err;
+    }
+    for (const n of names) {
+      const k = await fs.lstat(path.join(dir, n)).catch(() => null);
+      if (k && k.dev === st.dev && k.ino === st.ino) return true;
+    }
+    return false;
+  }
+
   // Sends a file: the single path for the page's upload and an agent's local path. `source` is a readable stream of
   // the bytes, `name` the file name the message shows, `body` optional text in the same message. Membership and the
   // name are checked before a byte is read, then again under the lock once the bytes are hashed into the upload
@@ -1021,9 +1037,10 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
 
     sendFile,
 
-    // An agent's send of a local file by absolute path. The path must name a regular file outside the data dir (whose
-    // identity key must never leave); the message shows the path's last segment as the name. Refused as sendFile,
-    // plus FILE_PATH_INVALID (not absolute, missing, not a regular file, inside the data dir).
+    // An agent's send of a local file by absolute path. The path must name a regular file that resolves outside the
+    // data dir and is not the identity key under another name (a hard link); the message shows the path's last segment
+    // as the name. Refused as sendFile, plus FILE_PATH_INVALID (not absolute, missing, resolving into the data dir, the
+    // key's file, not a regular file).
     async sendFileFromPath(inbox, { path: given, body }) {
       requireTransport();
       myInbox(inbox);
@@ -1035,13 +1052,16 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
       }
       const dataReal = await fs.realpath(store.dataDir);
       if (real === dataReal || real.startsWith(`${dataReal}${path.sep}`)) refuse('FILE_PATH_INVALID', 'files inside the code-inbox data dir cannot be sent');
+      // O_NONBLOCK: opening a FIFO with no writer (or a device) must not block a threadpool thread before the type check.
+      // On a regular file it changes nothing: its reads never block.
       let handle;
-      try { handle = await fs.open(real, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW); } catch (err) {
+      try { handle = await fs.open(real, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); } catch (err) {
         refuse('FILE_PATH_INVALID', `cannot open ${given.slice(0, 200)}: ${err.code ?? err.message}`);
       }
       try {
         const st = await handle.stat();
         if (!st.isFile()) refuse('FILE_PATH_INVALID', 'path is not a regular file');
+        if (await isKeyFile(st)) refuse('FILE_PATH_INVALID', 'the identity key cannot be sent');
         if (st.size > files.maxBytes) refuse('FILE_TOO_LARGE', `the file is ${st.size} bytes; the limit is ${files.maxBytes}`);
         const source = handle.createReadStream({ autoClose: false });
         // A read still in flight when a refusal ends the send must not raise an unhandled error once the handle closes.

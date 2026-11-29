@@ -142,7 +142,7 @@ node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- -
 - **A shared inbox depends on its owner.** Members connected only to the owner receive each other's messages through it; the owner can withhold records (gaps show as pending messages) but never forge or alter them.
 - **Strangers' names are not kept.** Announces live in memory; only contacts' and counterparties' names survive a restart.
 - **A file uploaded through the page must arrive within cc's request timeout.** cc's HTTP server, which proxies the page's requests to this backend, keeps Node's default `http.Server` `requestTimeout` (300 s in Node 24); an upload still arriving then is cut off with a 408. At that bound a file of `FILE_MAX_BYTES` needs a sustained upload rate of about 3.6 MB/s from the browser to cc. Agents sending by `path` and downloads are not affected.
-- **A file costs local disk.** Each install keeps one copy per sha256 of every file a valid message in its inboxes cites, its own sent files included, until no such message remains.
+- **A file costs local disk.** Each install keeps one copy per sha256 of every file it holds (its own sent files included), until no valid message in its inboxes cites it; a receiver holds a file only once it has fetched it.
 - **Notification needs the backend running** (Auto-start, turned on when a target is picked) **and an idle target**: mail for a busy, exited or missing conductor waits and is retried; a conductor is never resumed for it.
 
 ## Docs
