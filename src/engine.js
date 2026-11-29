@@ -1,12 +1,15 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { createDirectory } from './directory.js';
 import { CodedError } from './errors.js';
-import { formatFingerprint } from './identity.js';
+import { createFiles } from './files.js';
+import { IDENTITY_DIR, formatFingerprint } from './identity.js';
 import { withLock } from './mutex.js';
-import { BODY_MAX_BYTES, FP_RE, ID_RE, NAME_RE, RECORD_MAX_BYTES, decodeCard, decodeRecord, encodeCard, encodeRecord, newNonce, personalInboxId, routeFor, sharedInboxId } from './records.js';
+import { BODY_MAX_BYTES, FILE_MAX_BYTES, FILE_NAME_MAX_BYTES, FP_RE, ID_RE, NAME_RE, RECORD_MAX_BYTES, decodeCard, decodeRecord, encodeCard, encodeRecord, isFileName, newNonce, personalInboxId, routeFor, sharedInboxId } from './records.js';
 import {
   addPending, addRecord, addRejected, admissionDue, classify, contactsOf, createIndex, dropOnArrival, inboxVerdicts, isValidMessage, leaveDue, mayPull, mayRead, mayRelay, removePending, currentEpoch,
-  currentMembers, directory, inboxesOf, interestOf, invalidMessages, messagesOf, nameRefusal, pendingActions, personalInvite, responseOf, sharedCreate, sharedInboxes, sharedOwner, withoutRecords,
+  currentMembers, directory, fileMessagesOf, inboxesOf, interestOf, invalidMessages, messagesOf, nameRefusal, pendingActions, personalInvite, responseOf, sharedCreate, sharedInboxes, sharedOwner, withoutRecords,
 } from './state.js';
 import { assertTransport, isRoute, routeKey, sameRoute } from './transport/index.js';
 import { checkStoredShareDir, ensureShareRoot, validateShareDir } from './transport/fileShare.js';
@@ -38,8 +41,9 @@ const defaultSchedule = (fn, ms) => {
 // {kind:'network', listen, connections}); `view` is the read-only engine view a transport may need
 // (docs/transport.md).
 // `schedule(fn, ms)` → cancel drives the outbox retry timer (tests inject one).
-// `lookup` replaces the DNS lookup TCP and hub settings are checked with (tests).
-export function createEngine({ store, identity, makeTransport, now = Date.now, schedule = defaultSchedule, outboxRetryMs = OUTBOX_RETRY_MS, lookup, log = console }) {
+// `lookup` replaces the DNS lookup TCP and hub settings are checked with (tests). `fileMaxBytes` caps a sent file
+// below FILE_MAX_BYTES (tests).
+export function createEngine({ store, identity, makeTransport, now = Date.now, schedule = defaultSchedule, outboxRetryMs = OUTBOX_RETRY_MS, fileMaxBytes = FILE_MAX_BYTES, lookup, log = console }) {
   const self = identity.fp;
   const events = new EventEmitter();
   const locked = (fn) => withLock(`engine:${store.dataDir}`, fn);
@@ -69,6 +73,8 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
   // routeKey → [{seq, bytes, signer}], seq ascending: what this install serves on a route. Its own records, plus, on a
   // shared inbox it owns, every record it accepted there (the owner relays its members' records).
   const serveLog = new Map();
+  // The local file bytes (src/files.js); its retention follows the valid file messages of this install's inboxes.
+  const files = createFiles({ dataDir: store.dataDir, fileMessages: () => fileMessagesOf(index, self), maxBytes: fileMaxBytes, log });
 
   function noteReject(reason, detail, id) {
     rejected.count += 1;
@@ -236,6 +242,8 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     await persistNewPins();
     await syncIdentities();
     refreshInterest();
+    // Validity changes only as records are accepted or refused: what any verdict here invalidated loses its file.
+    files.refresh();
     await react({ reactions: after.reactions.filter(live), leaves: after.leaves.filter(live) });
     await relayOut(after.relays.filter(live));
   }
@@ -308,6 +316,7 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     await persistNewPins();
     await syncIdentities();
     refreshInterest();
+    files.refresh();
   }
 
   function notePurged({ id, inbox, dead }) {
@@ -531,12 +540,40 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     return mine;
   }
 
+  // The text that goes with a file: absent or a string of at most BODY_MAX_BYTES (empty allowed).
+  function fileBody(body) {
+    if (body === undefined) return '';
+    if (typeof body !== 'string') refuse('BAD_REQUEST', 'body must be a string');
+    const size = Buffer.byteLength(body, 'utf8');
+    if (size > BODY_MAX_BYTES) refuse('BODY_TOO_LARGE', `the body is ${size} bytes; the limit is ${BODY_MAX_BYTES}`);
+    return body;
+  }
+
+  // What a file send checks before (and again after) its bytes are read: a transport, membership, the name, the body.
+  function fileSendGuard(inbox, name, body) {
+    requireTransport();
+    const b = myInbox(inbox);
+    if (!isFileName(name)) refuse('FILE_NAME_INVALID', `a file name is 1–${FILE_NAME_MAX_BYTES} UTF-8 bytes with no /, \\ or control character, and not . or ..`);
+    return { b, body: fileBody(body) };
+  }
+
+  // A valid message of an inbox this install belongs to, by id: refused INBOX_UNKNOWN, NOT_MEMBER, MESSAGE_UNKNOWN.
+  function myMessage(inbox, msgId) {
+    myInbox(inbox);
+    const m = typeof msgId === 'string' && ID_RE.test(msgId) ? messagesOf(index, inbox).find((r) => r.id === msgId) : null;
+    if (!m) refuse('MESSAGE_UNKNOWN', `no message ${String(msgId).slice(0, 40)} in that inbox`);
+    return m;
+  }
+
   // ---- views ----
 
   function messageView(rec, ids) {
     const p = rec.payload;
-    return { id: rec.id, seq: rec.seq, sender: person(p.signer, ids), ts: p.ts, body: p.body };
+    return { id: rec.id, seq: rec.seq, sender: person(p.signer, ids), ts: p.ts, body: p.body, file: p.file ?? null };
   }
+
+  // What this install holds of a message's file: `held` (its verified bytes) or `none`.
+  const fileStatus = (file) => (files.held(file.sha256) ? { state: 'held', have: file.size } : { state: 'none', have: 0 });
 
   function inboxView(b, ids) {
     const cursor = cursors[b.id] ?? 0;
@@ -623,6 +660,50 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     }));
   }
 
+  // Whether `st` (a stat) is one of the identity's files: the same device and inode, so a hard link outside the data
+  // dir, which a realpath check cannot see, is caught too.
+  async function isKeyFile(st) {
+    const dir = path.join(store.dataDir, IDENTITY_DIR);
+    let names;
+    try { names = await fs.readdir(dir); } catch (err) {
+      if (err.code === 'ENOENT') return false;
+      throw err;
+    }
+    for (const n of names) {
+      const k = await fs.lstat(path.join(dir, n)).catch(() => null);
+      if (k && k.dev === st.dev && k.ino === st.ino) return true;
+    }
+    return false;
+  }
+
+  // Sends a file: the single path for the page's upload and an agent's local path. `source` is a readable stream of
+  // the bytes, `name` the file name the message shows, `body` optional text in the same message. Membership and the
+  // name are checked before a byte is read, then again under the lock once the bytes are hashed into the upload
+  // area; the blob enters the store right after its message is published. Refused TRANSPORT_UNCONFIGURED,
+  // INBOX_UNKNOWN, NOT_MEMBER, FILE_NAME_INVALID, BAD_REQUEST, BODY_TOO_LARGE, FILE_TOO_LARGE, SHARE_UNSAFE.
+  async function sendFile(inbox, { source, name, body }) {
+    fileSendGuard(inbox, name, body);
+    const { tmp, size, sha256 } = await files.ingest(source);
+    try {
+      return await locked(async () => {
+        const { b, body: text } = fileSendGuard(inbox, name, body);
+        const file = { name, size, sha256 };
+        const shared = b.kind === 'shared' ? { epoch: currentEpoch(index, inbox), prev: lastValidOf(inbox, self) } : {};
+        let id;
+        try {
+          id = await publish({ type: 'msg', inbox, body: text, file, ...shared });
+        } catch (err) {
+          if (err.code === 'RECORD_TOO_LARGE') refuse('BODY_TOO_LARGE', `the encoded record exceeds ${RECORD_MAX_BYTES} bytes (escaped characters count more than once)`);
+          throw err;
+        }
+        await files.commit(tmp, sha256);
+        return { id, inbox, file };
+      });
+    } finally {
+      await files.discard(tmp);
+    }
+  }
+
   const listInboxes = () => {
     const ids = dir().identities;
     return inboxesOf(index, self).map((b) => inboxView(b, ids));
@@ -674,6 +755,7 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
       if (index.pending.size !== pendingBefore || pendingBefore !== loaded.pending.length) await store.savePending([...index.pending.values()]);
       await persistNewPins();
       refreshInterest();
+      await files.boot();
       if (settings.transport) {
         // A stored config is checked like a saved one: an invalid one leaves no transport, with the reason shown.
         let config;
@@ -701,7 +783,14 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
       if (retryTimer) { retryTimer(); retryTimer = null; }
       if (transport) await transport.stop();
       transport = null;
+      await files.stop();
     },
+
+    // The cap on a sent file (FILE_MAX_BYTES unless a test set less).
+    fileMaxBytes,
+
+    // Runs file retention now and resolves when it is done (tests; it otherwise follows every verdict by itself).
+    reconcileFiles: () => files.refresh(),
 
     // One scan of the share (or a catch-up with online peers), plus an outbox re-send. Runs further rounds while
     // what it accepted widened the interest, so a single call follows an invite through to its inbox.
@@ -946,11 +1035,65 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
       });
     },
 
-    // Every valid message of an inbox this install belongs to, oldest first (the list the UI and agents read).
+    sendFile,
+
+    // An agent's send of a local file by absolute path. The path must name a regular file that resolves outside the
+    // data dir and is not the identity key under another name (a hard link); the message shows the path's last segment
+    // as the name. Refused as sendFile, plus FILE_PATH_INVALID (not absolute, missing, resolving into the data dir, the
+    // key's file, not a regular file).
+    async sendFileFromPath(inbox, { path: given, body }) {
+      requireTransport();
+      myInbox(inbox);
+      fileBody(body);
+      if (typeof given !== 'string' || !path.isAbsolute(given)) refuse('FILE_PATH_INVALID', 'path must be an absolute path');
+      let real;
+      try { real = await fs.realpath(given); } catch (err) {
+        refuse('FILE_PATH_INVALID', `cannot resolve ${given.slice(0, 200)}: ${err.code ?? err.message}`);
+      }
+      const dataReal = await fs.realpath(store.dataDir);
+      if (real === dataReal || real.startsWith(`${dataReal}${path.sep}`)) refuse('FILE_PATH_INVALID', 'files inside the code-inbox data dir cannot be sent');
+      // O_NONBLOCK: opening a FIFO with no writer (or a device) must not block a threadpool thread before the type check.
+      // On a regular file it changes nothing: its reads never block.
+      let handle;
+      try { handle = await fs.open(real, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); } catch (err) {
+        refuse('FILE_PATH_INVALID', `cannot open ${given.slice(0, 200)}: ${err.code ?? err.message}`);
+      }
+      try {
+        const st = await handle.stat();
+        if (!st.isFile()) refuse('FILE_PATH_INVALID', 'path is not a regular file');
+        if (await isKeyFile(st)) refuse('FILE_PATH_INVALID', 'the identity key cannot be sent');
+        if (st.size > files.maxBytes) refuse('FILE_TOO_LARGE', `the file is ${st.size} bytes; the limit is ${files.maxBytes}`);
+        const source = handle.createReadStream({ autoClose: false });
+        // A read still in flight when a refusal ends the send must not raise an unhandled error once the handle closes.
+        source.on('error', () => {});
+        try {
+          return await sendFile(inbox, { source, name: path.basename(given), body });
+        } finally {
+          source.destroy();
+        }
+      } finally {
+        await handle.close();
+      }
+    },
+
+    // The held bytes of a message's file, for a download: {path, size, name}. Refused INBOX_UNKNOWN, NOT_MEMBER,
+    // MESSAGE_UNKNOWN, FILE_NONE (the message has no file), FILE_NOT_HELD.
+    fileFor(inbox, msgId) {
+      const { file } = myMessage(inbox, msgId).payload;
+      if (!file) refuse('FILE_NONE', 'that message carries no file');
+      if (!files.held(file.sha256)) refuse('FILE_NOT_HELD', 'this install does not hold that file');
+      return { path: files.blobPath(file.sha256), size: file.size, name: file.name };
+    },
+
+    // Every valid message of an inbox this install belongs to, oldest first (the list the UI reads), each file with
+    // what this install holds of it.
     messages(inbox) {
       myInbox(inbox);
       const ids = dir().identities;
-      return messagesOf(index, inbox).map((m) => messageView(m, ids));
+      return messagesOf(index, inbox).map((m) => {
+        const v = messageView(m, ids);
+        return v.file ? { ...v, file: { ...v.file, ...fileStatus(v.file) } } : v;
+      });
     },
 
     // Without `after`: the unread messages (past the read cursor, not this install's own). With `after`: every message

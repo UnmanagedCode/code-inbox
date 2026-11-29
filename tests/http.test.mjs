@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { BODY_MAX_BYTES } from '../src/records.js';
@@ -305,3 +307,138 @@ test('POST api/inboxes/:id/delete and /leave answer their codes', async () => {
   assert.ok(!a.engine.listInboxes().some((x) => x.id === team));
   for (const x of installs) await x.close();
 });
+
+// ---- file upload and download ----
+
+const fileSha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const UPLOAD_HEADERS = { 'content-type': 'application/octet-stream', 'sec-fetch-site': 'same-origin' };
+
+// Streams `chunks` (Buffers) as a POST; resolves {status, json, closed} as soon as an answer arrives (whatever is left
+// is not sent) or {error} when the connection drops first. `length` sets Content-Length; without it the body is
+// chunked.
+function upload(port, p, chunks, { headers = UPLOAD_HEADERS, length } = {}) {
+  return new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: p, headers: { ...headers, ...(length === undefined ? {} : { 'content-length': length }) } }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => {
+        let json;
+        try { json = JSON.parse(text); } catch { json = undefined; }
+        resolve({ status: res.statusCode, headers: res.headers, json, closed: res.headers.connection === 'close' });
+      });
+    });
+    req.on('error', (err) => resolve({ error: err.code }));
+    let i = 0;
+    let answered = false;
+    req.on('response', () => { answered = true; });
+    const pump = () => {
+      while (!answered && i < chunks.length) if (!req.write(chunks[i++])) return req.once('drain', pump);
+      if (!answered) req.end();
+    };
+    pump();
+  });
+}
+
+async function filePair(opts = {}) {
+  const shareDir = tmpDir('code-inbox-share-');
+  const a = await makeInstall(shareDir, { name: 'alice', ...opts });
+  const b = await makeInstall(shareDir, { name: 'bob' });
+  await syncAll([a, b]);
+  const { id, inbox } = await a.engine.invite(b.fp);
+  await syncAll([a, b]);
+  await b.engine.respondInvite(id, true);
+  await syncAll([a, b]);
+  await a.rest('GET', '/api/health');
+  return { a, b, inbox, port: a.server.address().port, close: async () => { await a.close(); await b.close(); } };
+}
+const uploadDir = (x) => fs.readdirSync(path.join(x.dataDir, 'files', 'upload'));
+
+// Invariant: the page uploads raw bytes with the name in the query; the answer is the file message, and the messages
+// route lists the file as held.
+test('POST api/inboxes/:id/files sends a file message; the row shows it held', async () => {
+  const { a, inbox, port, close } = await filePair();
+  const buf = Buffer.from('hello file\n'.repeat(1000));
+  const r = await upload(port, `/api/inboxes/${inbox}/files?name=${encodeURIComponent('Q3 report+final.txt')}`, [buf.subarray(0, 5000), buf.subarray(5000)], { length: buf.length });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json, { id: r.json.id, inbox, file: { name: 'Q3 report+final.txt', size: buf.length, sha256: fileSha(buf) } });
+  const rows = (await a.rest('GET', `/api/inboxes/${inbox}/messages`)).json.messages;
+  assert.deepEqual(rows.map((m) => [m.id, m.body, m.file]), [[r.json.id, '', { name: 'Q3 report+final.txt', size: buf.length, sha256: fileSha(buf), state: 'held', have: buf.length }]]);
+  await close();
+});
+
+// Invariant: an upload passes the same guards as every mutating route (403 cross-site), takes only
+// application/octet-stream (415), refuses a declared size over the cap before reading (413) and a name outside the
+// rule (400): none of them leaves an upload tmp or a message.
+test('an upload is refused 403 cross-site, 415 by type, 413 by Content-Length, 400 by name', async () => {
+  const { a, inbox, port, close } = await filePair({ fileMaxBytes: 1000 });
+  const p = `/api/inboxes/${inbox}/files?name=x.bin`;
+  const one = [Buffer.alloc(10)];
+  assert.equal((await upload(port, p, one, { headers: { ...UPLOAD_HEADERS, 'sec-fetch-site': 'cross-site' }, length: 10 })).json.code, 'FORBIDDEN');
+  assert.equal((await upload(port, p, one, { headers: { ...UPLOAD_HEADERS, 'content-type': 'application/json' }, length: 10 })).status, 415);
+  const big = await upload(port, p, [Buffer.alloc(1001)], { length: 1001 });
+  assert.equal(big.status, 413);
+  assert.equal(big.json.code, 'FILE_TOO_LARGE');
+  assert.equal((await upload(port, `/api/inboxes/${inbox}/files`, one, { length: 10 })).json.code, 'FILE_NAME_INVALID');
+  assert.equal((await upload(port, `/api/inboxes/${inbox}/files?name=a%2Fb`, one, { length: 10 })).status, 400);
+  assert.equal((await upload(port, `/api/inboxes/${'f'.repeat(32)}/files?name=x`, one, { length: 10 })).json.code, 'INBOX_UNKNOWN');
+  assert.deepEqual(uploadDir(a), []);
+  assert.deepEqual(a.engine.messages(inbox), []);
+  await close();
+});
+
+// Invariant: a body that streams past the cap (no or a false Content-Length) is refused 413 FILE_TOO_LARGE, the
+// connection is closed, and the partial upload is removed.
+test('an upload streamed past the cap is refused 413, the connection closes and its tmp is gone', async () => {
+  const { a, inbox, port, close } = await filePair({ fileMaxBytes: 64 * 1024 });
+  const chunks = Array.from({ length: 64 }, () => Buffer.alloc(16 * 1024, 7));
+  const r = await upload(port, `/api/inboxes/${inbox}/files?name=big.bin`, chunks);
+  assert.equal(r.status, 413);
+  assert.equal(r.json.code, 'FILE_TOO_LARGE');
+  assert.equal(r.closed, true);
+  await waitUntil(() => uploadDir(a).length === 0);
+  assert.deepEqual(a.engine.messages(inbox), []);
+  await close();
+});
+
+// Invariant: a held file downloads with its exact bytes, its size, and an attachment disposition carrying the exact
+// name (RFC 5987) beside an ASCII fallback; a message without a file, an unknown message and a file not held are
+// refused with their codes.
+test('GET .../messages/:msg/file downloads a held file; refusals answer their codes', async () => {
+  const { a, b, inbox, port, close } = await filePair();
+  const buf = crypto.randomBytes(200_000);
+  const name = 'naïve "quote" 文件.bin';
+  const sent = await upload(port, `/api/inboxes/${inbox}/files?name=${encodeURIComponent(name)}`, [buf], { length: buf.length });
+  const got = await new Promise((resolve) => http.get({ host: '127.0.0.1', port, path: `/api/inboxes/${inbox}/messages/${sent.json.id}/file` }, (res) => {
+    const parts = [];
+    res.on('data', (c) => parts.push(c));
+    res.on('end', () => resolve({ res, body: Buffer.concat(parts) }));
+  }));
+  assert.equal(got.res.statusCode, 200);
+  assert.ok(got.body.equals(buf));
+  assert.equal(got.res.headers['content-length'], String(buf.length));
+  assert.equal(got.res.headers['content-type'], 'application/octet-stream');
+  hasSecurityHeaders({ status: 200, headers: got.res.headers });
+  const cd = got.res.headers['content-disposition'];
+  assert.match(cd, /^attachment; filename="[\x20-\x7e]*"; filename\*=UTF-8''[A-Za-z0-9%!._~-]+$/);
+  assert.equal(decodeURIComponent(cd.split("''")[1]), name);
+  assert.ok(!/"[^"]*"[^;]*"/.test(cd.split(';')[1]), 'the fallback has no inner quote');
+  const text = await a.engine.sendMessage(inbox, 'plain');
+  const at = (msg, ib = inbox) => a.rest('GET', `/api/inboxes/${ib}/messages/${msg}/file`);
+  assert.deepEqual([(await at(text.id)).status, (await at(text.id)).json.code], [409, 'FILE_NONE']);
+  assert.deepEqual([(await at('0'.repeat(32))).status, (await at('0'.repeat(32))).json.code], [404, 'MESSAGE_UNKNOWN']);
+  assert.equal((await at(sent.json.id, 'f'.repeat(32))).json.code, 'INBOX_UNKNOWN');
+  // The receiver lists the file but does not hold its bytes.
+  await syncAll([a, b]);
+  const r = await b.rest('GET', `/api/inboxes/${inbox}/messages/${sent.json.id}/file`);
+  assert.deepEqual([r.status, r.json.code], [404, 'FILE_NOT_HELD']);
+  assert.equal((await b.rest('GET', `/api/inboxes/${inbox}/messages`)).json.messages.find((m) => m.id === sent.json.id).file.state, 'none');
+  await close();
+});
+
+async function waitUntil(cond, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('condition not met in time');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}

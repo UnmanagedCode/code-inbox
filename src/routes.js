@@ -9,6 +9,8 @@ export const STATUS = {
   SHARE_INVALID: 400,
   NETWORK_INVALID: 400,
   CARD_INVALID: 400,
+  FILE_NAME_INVALID: 400,
+  FILE_PATH_INVALID: 400,
   NAME_MISSING: 409,
   NAME_TAKEN: 409,
   NAME_CONFLICT: 409,
@@ -18,6 +20,9 @@ export const STATUS = {
   REQUEST_UNKNOWN: 404,
   IDENTITY_UNKNOWN: 404,
   SESSION_UNKNOWN: 404,
+  MESSAGE_UNKNOWN: 404,
+  FILE_NOT_HELD: 404,
+  FILE_NONE: 409,
   NOT_MEMBER: 409,
   TRANSPORT_UNCONFIGURED: 409,
   LISTEN_FAILED: 409,
@@ -31,6 +36,7 @@ export const STATUS = {
   BODY_TOO_LARGE: 413,
   RECORD_TOO_LARGE: 413,
   PAYLOAD_TOO_LARGE: 413,
+  FILE_TOO_LARGE: 413,
   CONDUCTOR_UNAVAILABLE: 503,
 };
 
@@ -77,6 +83,15 @@ export function buildRoutes({ engine, notifier, cc, mcp }) {
     post(new RegExp(`^/api/inboxes/${id}/delete$`), ({ params }) => engine.deleteInbox(params[0])),
     post(new RegExp(`^/api/inboxes/${id}/leave$`), ({ params }) => engine.leaveInbox(params[0])),
     post(new RegExp(`^/api/inboxes/${id}/messages$`), ({ params, body }) => engine.sendMessage(params[0], field(body, 'body'))),
+    // A file upload: the raw bytes, the name in the query (percent-encoded). Answers {id, inbox, file}.
+    {
+      method: 'POST', path: new RegExp(`^/api/inboxes/${id}/files$`), mutating: true, raw: { maxBytes: engine.fileMaxBytes },
+      handler: ({ params, query, stream }) => engine.sendFile(params[0], { source: stream, name: query.get('name') ?? '' }),
+    },
+    {
+      method: 'GET', path: new RegExp(`^/api/inboxes/${id}/messages/${id}/file$`),
+      handler: ({ params }) => ({ download: engine.fileFor(params[0], params[1]) }),
+    },
     post(/^\/api\/notify$/, async ({ body }) => {
       const sessionId = field(body, 'sessionId');
       if (sessionId === null) return notifier.setTarget(null);

@@ -1,11 +1,14 @@
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { CodedError } from './errors.js';
 
-// The HTTP server: security headers on every answer, the request guard, JSON bodies and the built UI.
+// The HTTP server: security headers on every answer, the request guard, JSON bodies, raw uploads, file downloads and
+// the built UI.
 // Check order for an /api request: route (404/405) → mutating: cross-site guard (403) → content type (415)
-// → body (413/400) → handler.
+// → body (413/400) → handler. A raw route (an upload) checks Content-Length against its cap (413) instead of reading
+// a JSON body, and its handler reads the request itself.
 export const CSP = [
   "default-src 'none'",
   "script-src 'self'",
@@ -37,6 +40,26 @@ export function sendText(res, status, text, type = 'text/plain; charset=utf-8') 
 export const sendJson = (res, status, value) => sendText(res, status, JSON.stringify(value), 'application/json; charset=utf-8');
 
 const JSON_TYPE = /^application\/json\s*(;|$)/i;
+const OCTET_TYPE = /^application\/octet-stream$/i;
+
+// A Content-Disposition naming `name` for a download: an ASCII fallback (anything else, quotes and backslashes become
+// _) and the exact name in RFC 5987 percent-encoding.
+export function contentDisposition(name) {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  const exact = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${exact}`;
+}
+
+// Streams a held file as a download. A file gone since the handler looked (retention) answers 404 FILE_NOT_HELD.
+async function sendFile(res, { path: file, size, name }) {
+  let handle;
+  try { handle = await fs.open(file, 'r'); } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return sendJson(res, 404, { error: 'this install does not hold that file', code: 'FILE_NOT_HELD' });
+  }
+  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/octet-stream', 'Content-Length': size, 'Content-Disposition': contentDisposition(name) });
+  await pipeline(handle.createReadStream({ start: 0, end: size === 0 ? 0 : size - 1 }), res).catch(() => res.destroy());
+}
 
 // Why a mutating request is refused as cross-site, or null. A browser sends Sec-Fetch-Site; without it, a request
 // carrying an Origin is refused, and one with neither (cc's server-side MCP call, curl) passes.
@@ -87,8 +110,9 @@ async function serveStatic(res, distDir, urlPath) {
 
 const pathnameOf = (target) => { try { return new URL(target, 'http://localhost').pathname; } catch { return null; } };
 
-// `routes`: [{method, path: RegExp, mutating?, handler({params, query, body}) → value | {status, body}}];
-// `statusFor(err)` maps a thrown error to its HTTP status.
+// `routes`: [{method, path: RegExp, mutating?, raw?: {maxBytes}, handler({params, query, body, stream}) → value |
+// {status, body} | {download: {path, size, name}}}]. A raw route is mutating and takes application/octet-stream: its
+// handler gets the request as `stream`. `statusFor(err)` maps a thrown error to its HTTP status.
 export function createServer({ routes, distDir, statusFor, log = console }) {
   async function dispatch(req, res) {
     const pathname = pathnameOf(req.url);
@@ -101,7 +125,15 @@ export function createServer({ routes, distDir, statusFor, log = console }) {
       allowed = true;
       if (route.method !== req.method) continue;
       let body;
-      if (route.mutating) {
+      if (route.raw) {
+        // The body is not read on any refusal: the connection closes once the answer is out.
+        endAfterAnswer(req, res);
+        const refusal = crossSiteRefusal(req.headers);
+        if (refusal) return sendJson(res, 403, { error: `cross-site request refused: ${refusal}`, code: 'FORBIDDEN' });
+        if (!OCTET_TYPE.test((req.headers['content-type'] ?? '').trim())) return sendJson(res, 415, { error: 'Content-Type must be application/octet-stream', code: 'UNSUPPORTED_MEDIA_TYPE' });
+        const declared = req.headers['content-length'];
+        if (declared !== undefined && Number(declared) > route.raw.maxBytes) return sendJson(res, 413, { error: `the file is larger than ${route.raw.maxBytes} bytes`, code: 'FILE_TOO_LARGE' });
+      } else if (route.mutating) {
         const refusal = crossSiteRefusal(req.headers);
         if (refusal) return sendJson(res, 403, { error: `cross-site request refused: ${refusal}`, code: 'FORBIDDEN' });
         if (!JSON_TYPE.test(req.headers['content-type'] ?? '')) return sendJson(res, 415, { error: 'Content-Type must be application/json', code: 'UNSUPPORTED_MEDIA_TYPE' });
@@ -112,12 +144,19 @@ export function createServer({ routes, distDir, statusFor, log = console }) {
         return sendJson(res, 400, { error: 'a path segment is not valid percent-encoding', code: 'BAD_REQUEST' });
       }
       const query = new URL(req.url, 'http://localhost').searchParams;
-      const out = await route.handler({ params, query, body });
+      const out = await route.handler({ params, query, body, ...(route.raw ? { stream: req } : {}) });
       if (out && out.status && out.body) return sendJson(res, out.status, out.body);
+      if (out && out.download) return sendFile(res, out.download);
       return sendJson(res, 200, out);
     }
     if (allowed) return sendJson(res, 405, { error: 'method not allowed', code: 'METHOD_NOT_ALLOWED' });
     return sendJson(res, 404, { error: 'not found', code: 'NOT_FOUND' });
+  }
+
+  // A raw upload whose body was not read to its end: answer with Connection: close, then drop the rest of it.
+  function endAfterAnswer(req, res) {
+    res.on('finish', () => { if (!req.complete) req.destroy(); });
+    res.shouldKeepAlive = false;
   }
 
   const server = http.createServer((req, res) => {
@@ -135,5 +174,7 @@ export function createServer({ routes, distDir, statusFor, log = console }) {
       socket.end(`HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\nContent-Security-Policy: ${CSP}\r\nX-Content-Type-Options: nosniff\r\n\r\n`);
     }
   });
+  // An upload of up to FILE_MAX_BYTES may take longer than Node's default request timeout; the server binds loopback.
+  server.requestTimeout = 0;
   return server;
 }

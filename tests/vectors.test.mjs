@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { RECORD_TYPES, decodeRecord } from '../src/records.js';
+import { RECORD_FIELD_KINDS, RECORD_TYPES, decodeRecord } from '../src/records.js';
 import * as records from '../src/records.js';
 import { FrameError, HUB_PHASES, createDecoder, encodeFrame, parseHubFrame } from '../src/transport/frames.js';
 import * as frames from '../src/transport/frames.js';
@@ -34,14 +34,14 @@ const plain = (v) => (Buffer.isBuffer(v) ? { hex: v.toString('hex') } : Array.is
 // is kept as a second copy that could drift.
 test('every shared constant is the spec\'s value, as its module exports it', () => {
   const groups = [
-    [records, WIRE.records, ['RECORD_MAX_BYTES', 'ANNOUNCE_MAX_BYTES', 'BODY_MAX_BYTES', 'TS_MAX']],
+    [records, WIRE.records, ['RECORD_MAX_BYTES', 'ANNOUNCE_MAX_BYTES', 'BODY_MAX_BYTES', 'TS_MAX', 'FILE_MAX_BYTES', 'FILE_NAME_MAX_BYTES']],
     [frames, WIRE.frames, ['TCP_HELLO_FRAME_MAX', 'TCP_MAX_IDENTITIES', 'HELLO_VERSION', 'HELLO_KINDS', 'BYE_REASONS']],
     [frames, WIRE.hubLink, ['HUB_CHUNK_BYTES', 'HUB_FRAME_MAX', 'HUB_CLOSE_REASONS']],
     [tcpSession, WIRE.session, ['TCP_HANDSHAKE_MS', 'TCP_FRAME_MS', 'TCP_IDLE_MS', 'TCP_PING_MS']],
     [hub, WIRE.hub, ['HUB_DEFAULT_PORT', 'HUB_MAX_LINKS', 'HUB_MAX_HANDSHAKING', 'HUB_MAX_STREAMS', 'HUB_WRITE_BUFFER_MAX', 'HUB_CONTROL_BUFFER_MAX']],
   ];
   for (const [mod, section, names] of groups) for (const n of names) assert.deepEqual(mod[n], section[n], n);
-  for (const [name, re] of [['NAME_RE', records.NAME_RE], ['FP_RE', records.FP_RE], ['ID_RE', records.ID_RE]]) assert.equal(re.source, WIRE.records[name], name);
+  for (const name of ['NAME_RE', 'FP_RE', 'ID_RE', 'FILE_NAME_RE', 'SHA256_RE']) assert.equal(records[name].source, WIRE.records[name], name);
   assert.equal(HOSTNAME_RE.source, WIRE.addr.HOSTNAME_RE);
   assert.equal(PROOF_DOMAIN.toString('utf8'), WIRE.proof.DOMAIN);
   assert.deepEqual(HUB_PHASES, WIRE.hubLink.phases);
@@ -118,6 +118,14 @@ test('decodeRecord reproduces the records vectors', () => {
     assert.equal(d.ok ? null : d.reason, c.nodeReason, c.name);
     assert.equal(d.ok && d.payload.type === 'announce', c.announce, c.name);
   }
+});
+
+// Invariant: a record field kind reads a value exactly as the kind vectors say, so every implementation judges a
+// message's text and file manifest alike (the Python hub builds the same kinds and runs the same file).
+test('the record field kinds reproduce the kind vectors', () => {
+  const v = vector('kinds').kinds;
+  assert.deepEqual([...new Set(v.map((c) => c.kind))].sort(), ['file', 'text']);
+  for (const c of v) assert.equal(RECORD_FIELD_KINDS[c.kind](c.value), c.ok, `${c.kind}: ${c.name}`);
 });
 
 // ---- proofs ----

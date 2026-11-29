@@ -26,7 +26,7 @@ A second implementation of the hub ([hub.md](hub.md)) in Python: the same wire p
 | `jsjson.py` | `JSON.parse` / `JSON.stringify` / `===` | See [JavaScript semantics](#javascript-semantics) |
 | `frames.py` | `FrameError`, `encodeFrame`, `createDecoder`, `parseHubFrame` | Schemas built from the spec's closed vocabulary of field kinds; a kind it lacks raises at import |
 | `identity.py` | `fingerprint`, `verifySignature` | Ed25519 through `cryptography`; see [Signature verdicts](#signature-verdicts) |
-| `records.py` | the announce path of `decodeRecord` | `decode_announce(bytes)` → payload or `None`: exactly the hub's test "decodes, and is an announce" |
+| `records.py` | the announce path of `decodeRecord`; `RECORD_FIELD_KINDS` | `decode_announce(bytes)` → payload or `None`: exactly the hub's test "decodes, and is an announce". It builds every record type's schema at import, so it has every field kind the spec uses (`_KINDS`: `text` and `file` included, each read as `src/records.js` reads it), though it judges only announces |
 | `handshake.py` | `proofBytes`, `verifyProofs`, `newHandshakeNonce` | |
 | `addr.py` | `isHost`, `isLoopbackHost`, `validateHubListen` | IP literals follow Node's `net.isIP` (an IPv6 zone id allowed); loopback is explicit (127/8, `::1`, `::ffff:127/104`), never `ipaddress.is_loopback` |
 | `netio.py` | the subset of `net.Socket` / `net.Server` the hub uses | See [Write path](#write-path-netiolinksocket) |
@@ -49,13 +49,14 @@ The roster pump is deferred with `loop.call_soon`, which runs after every I/O ca
 
 ## JavaScript semantics
 
-The wire format is defined by what Node accepts; `jsjson.py` and the readers above reproduce it, pinned by `wire/vectors/frames.json` and `records.json`:
+The wire format is defined by what Node accepts; `jsjson.py` and the readers above reproduce it, pinned by `wire/vectors/frames.json`, `records.json` and `kinds.json`:
 
 - **Text:** frame text is decoded with replacement of invalid UTF-8 (as `Buffer.toString`); record payload text strictly. `NaN` / `Infinity` are refused, nesting too deep for the parser is "not JSON", a duplicate key keeps the last value.
 - **Numbers:** `1e0` and `2.0` are the integers 1 and 2 (`is_safe_integer`, which excludes `bool`; accepted values are normalized to `int` so the hub never writes `1.0`). `===` against an enum or `HELLO_VERSION` is `js_equal`: `true` is not 2.
 - **Base64url:** the pattern, then the length cap, then decode with padding added (a bad length refuses), then a canonical re-encode compare and the byte-range check. A `data.b` gets the pattern and length checks only; it is never decoded.
 - **Envelope:** once `v` is the number 1 and the other three are base64url strings, the canonical text is exactly `{"v":1,"key":…,"payload":…,"sig":…}`; the input must equal it.
 - **Output:** compact, insertion order, no `ASCII` escaping; every value the hub writes is ASCII-safe after validation.
+- **UTF-8 lengths:** a `text` field counts a lone surrogate as 3 bytes (`surrogatepass`), as `Buffer.byteLength` counts its replacement; a file name with a lone surrogate is refused (strict encode), as `isWellFormed()` refuses it.
 
 ## Signature verdicts
 
@@ -65,7 +66,7 @@ The wire format is defined by what Node accepts; `jsjson.py` and the readers abo
 
 | File | Pins |
 |---|---|
-| `hub-py/tests/test_vectors.py` | every shared vector against the Python modules (a records vector asserts only `announce`) |
+| `hub-py/tests/test_vectors.py` | every shared vector against the Python modules (a records vector asserts only `announce`; a kinds vector asserts `_KINDS`) |
 | `hub-py/tests/test_hub_close.py` | `close()` with registered links from synchronous code: every link hears `bye STOP` and none is left |
 | `hub-py/tests/test_netio.py` | `LinkSocket` over a `socketpair`: callback order, deferral and full-length counting of partial sends, cork/uncork, destroy firing pending callbacks, `destroy_soon` flushing, EOF |
 | `tests/hub.test.mjs` | every hub-server invariant on both hubs, as two subtests (`node`, `py`) per title |
