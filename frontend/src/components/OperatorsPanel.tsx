@@ -11,7 +11,7 @@ import { Panel } from './Panel';
 const SESSIONS_POLL_MS = 10_000;
 
 // Where an operator's conductor is, as cc reports it.
-// `known`: cc's session list has loaded (and is still loading).
+// `known`: cc's session list has loaded and its last poll succeeded; without it the row cannot say whether the conductor runs.
 function conductorText(op: OperatorView, session: Session | undefined, known: boolean): string {
   if (!op.sessionId) return 'no conductor yet: one starts with the next mail';
   if (!known) return 'checking…';

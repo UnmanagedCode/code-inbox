@@ -4,6 +4,21 @@ import { NOTIFY_DEBOUNCE_MS } from '../src/notifier.js';
 import { EMPTY_ROUTING, OPERATOR_NAME_MAX, START_PROMPT_MAX, deleteOperator, routeOf } from '../src/operators.js';
 import { connectPersonal, fakeCc, fakeClock, makeInstall, syncAll, tmpDir } from './helpers.mjs';
 
+// Makes obj[name]() run once, whoever calls it first.
+function once(obj, name) {
+  const original = obj[name].bind(obj);
+  let result;
+  let called = false;
+  obj[name] = () => { if (!called) { called = true; result = original(); } return result; };
+}
+
+// Runs a test body against a fresh setup and always tears it down: a failing assertion fails the test instead of
+// leaving servers open, which would hang the runner.
+async function scoped(fn) {
+  const s = await setup();
+  try { await fn(s); } finally { await s.close(); }
+}
+
 async function setup() {
   const cc = await fakeCc({ instances: [] });
   const clock = fakeClock();
@@ -15,13 +30,13 @@ async function setup() {
   const post = async (p, body) => a.rest('POST', p, body);
   const create = async (name = 'alpha', startPrompt = 'start') => (await post('/api/operators', { name, startPrompt })).json;
   const notify = async () => (await a.rest('GET', '/api/state')).json.notify;
+  for (const [obj, name] of [[a, 'close'], [b, 'close'], [cc, 'close']]) once(obj, name); // a test may close an install itself
   return { cc, clock, a, b, P, post, create, notify, close: async () => { await a.close(); await b.close(); cc.close(); } };
 }
 
 // Invariant: operators created, renamed, edited and deleted over REST show in api/state and survive a restart (the
 // routing is persisted in settings).
-test('create, rename, edit and delete round-trip through REST and a restart', async () => {
-  const s = await setup();
+test('create, rename, edit and delete round-trip through REST and a restart', () => scoped(async (s) => {
   const made = await s.post('/api/operators', { name: '  alpha  ', startPrompt: 'be brief' });
   assert.equal(made.status, 200, made.text);
   const id = made.json.operator.id;
@@ -34,19 +49,19 @@ test('create, rename, edit and delete round-trip through REST and a restart', as
   assert.deepEqual([op.id, op.name, op.startPrompt, op.sessionId], [id, 'beta', '', null]);
   await s.a.close();
   const again = await makeInstall(null, { dataDir: s.a.dataDir, env: s.cc.env });
-  assert.deepEqual(again.notifier.view().operators.map((o) => o.name), ['beta']);
-  const gone = await again.rest('POST', `/api/operators/${id}/delete`, {});
-  assert.equal(gone.status, 200, gone.text);
-  assert.deepEqual(gone.json.id, id);
-  assert.deepEqual(again.notifier.view().operators, []);
-  await again.close();
-  await s.b.close();
-  s.cc.close();
-});
+  try {
+    assert.deepEqual(again.notifier.view().operators.map((o) => o.name), ['beta']);
+    const gone = await again.rest('POST', `/api/operators/${id}/delete`, {});
+    assert.equal(gone.status, 200, gone.text);
+    assert.deepEqual(gone.json.id, id);
+    assert.deepEqual(again.notifier.view().operators, []);
+  } finally {
+    await again.close();
+  }
+}));
 
 // Invariant: a refused edit leaves the settings exactly as they were.
-test('invalid operators are refused with OPERATOR_INVALID or BAD_REQUEST and change nothing', async () => {
-  const s = await setup();
+test('invalid operators are refused with OPERATOR_INVALID or BAD_REQUEST and change nothing', () => scoped(async (s) => {
   const { operator } = await s.create('alpha');
   const before = JSON.stringify(s.a.engine.settings().routing);
   const cases = [
@@ -57,12 +72,15 @@ test('invalid operators are refused with OPERATOR_INVALID or BAD_REQUEST and cha
     [{ name: 7, startPrompt: '' }, 'BAD_REQUEST', 400],
     [{ name: 'ok', startPrompt: 7 }, 'BAD_REQUEST', 400],
     [{ name: 'ok', startPrompt: null }, 'BAD_REQUEST', 400],
+    [null, 'BAD_REQUEST', 400],
+    ['text', 'BAD_REQUEST', 400],
+    [[], 'BAD_REQUEST', 400],
     [{}, 'BAD_REQUEST', 400],
   ];
   for (const [body, code, status] of cases) {
     const r = await s.post('/api/operators', body);
     assert.deepEqual([r.status, r.json.code], [status, code], JSON.stringify(body).slice(0, 80));
-    if (Object.keys(body).length === 0) continue; // an update that changes nothing is allowed
+    if (!body || typeof body !== 'object' || Object.keys(body).length === 0) continue; // updates: non-objects are checked below; {} changes nothing and is allowed
     const u = await s.post(`/api/operators/${operator.id}/update`, body);
     assert.equal(u.json.code, code, `update ${JSON.stringify(body).slice(0, 40)}`);
   }
@@ -72,12 +90,10 @@ test('invalid operators are refused with OPERATOR_INVALID or BAD_REQUEST and cha
   }
   assert.equal(JSON.stringify(s.a.engine.settings().routing), before);
   assert.equal((await s.post('/api/operators', { name: 'x'.repeat(OPERATOR_NAME_MAX), startPrompt: '' })).status, 200, 'the cap itself is allowed');
-  await s.close();
-});
+}));
 
 // Invariant: operator names are unique, so the page's selects never show two identical entries.
-test('a taken name is refused on create and on rename: OPERATOR_NAME_TAKEN', async () => {
-  const s = await setup();
+test('a taken name is refused on create and on rename: OPERATOR_NAME_TAKEN', () => scoped(async (s) => {
   await s.create('alpha');
   const { operator } = await s.create('beta');
   const dup = await s.post('/api/operators', { name: ' alpha ', startPrompt: '' });
@@ -85,12 +101,10 @@ test('a taken name is refused on create and on rename: OPERATOR_NAME_TAKEN', asy
   const rename = await s.post(`/api/operators/${operator.id}/update`, { name: 'alpha' });
   assert.deepEqual([rename.status, rename.json.code], [409, 'OPERATOR_NAME_TAKEN']);
   assert.equal((await s.post(`/api/operators/${operator.id}/update`, { name: 'beta' })).status, 200, 'keeping its own name is fine');
-  await s.close();
-});
+}));
 
 // Invariant: nothing can point at an operator that does not exist.
-test('an unknown operator is refused on update, delete, assign and default: OPERATOR_UNKNOWN', async () => {
-  const s = await setup();
+test('an unknown operator is refused on update, delete, assign and default: OPERATOR_UNKNOWN', () => scoped(async (s) => {
   const calls = [
     ['/api/operators/nope/update', { name: 'x' }],
     ['/api/operators/nope/delete', {}],
@@ -102,13 +116,11 @@ test('an unknown operator is refused on update, delete, assign and default: OPER
     assert.deepEqual([r.status, r.json.code], [404, 'OPERATOR_UNKNOWN'], p);
   }
   assert.deepEqual(s.cc.state.autostart, []);
-  await s.close();
-});
+}));
 
 // Invariant: an operator that is the default or has a current inbox cannot be deleted (nothing changes); assignments
 // of inboxes this install has left never block a delete and are pruned with it.
-test('deleting an operator in use is refused: OPERATOR_IN_USE', async () => {
-  const s = await setup();
+test('deleting an operator in use is refused: OPERATOR_IN_USE', () => scoped(async (s) => {
   const { operator } = await s.create('alpha');
   await s.post(`/api/inboxes/${s.P}/operator`, { operatorId: operator.id });
   const before = JSON.stringify(s.a.engine.settings().routing);
@@ -123,8 +135,7 @@ test('deleting an operator in use is refused: OPERATOR_IN_USE', async () => {
   await s.post('/api/default-operator', { operatorId: null });
   assert.notEqual(JSON.stringify(s.a.engine.settings().routing), before);
   assert.equal((await s.post(`/api/operators/${operator.id}/delete`, {})).status, 200);
-  await s.close();
-});
+}));
 
 // Invariant: deleting prunes assignments of inboxes this install no longer belongs to (they cannot block it).
 test('deleteOperator ignores and prunes assignments of inboxes that are no longer current', () => {
@@ -135,21 +146,18 @@ test('deleteOperator ignores and prunes assignments of inboxes that are no longe
 });
 
 // Invariant: an inbox can only be assigned when this install belongs to it.
-test('assigning an inbox this install does not belong to is refused: INBOX_UNKNOWN', async () => {
-  const s = await setup();
+test('assigning an inbox this install does not belong to is refused: INBOX_UNKNOWN', () => scoped(async (s) => {
   const { operator } = await s.create();
   const r = await s.post(`/api/inboxes/${'f'.repeat(32)}/operator`, { operatorId: operator.id });
   assert.deepEqual([r.status, r.json.code], [404, 'INBOX_UNKNOWN']);
   assert.equal((await s.post(`/api/inboxes/${s.P}/operator`, { operatorId: 5 })).json.code, 'BAD_REQUEST');
   assert.equal((await s.post('/api/default-operator', { operatorId: 5 })).json.code, 'BAD_REQUEST');
   assert.deepEqual((await s.notify()).assignments, {});
-  await s.close();
-});
+}));
 
 // Invariant: configuring an operator or pointing the default or an inbox at one turns cc's Auto-start on; the other
 // edits (rename, delete, unassign, default None) do not.
-test('auto-start is turned on by create, assign and default-to-operator only', async () => {
-  const s = await setup();
+test('auto-start is turned on by create, assign and default-to-operator only', () => scoped(async (s) => {
   const calls = () => s.cc.state.autostart.length;
   const { operator, autoStart } = await s.create('alpha');
   assert.equal(autoStart.ok, true);
@@ -164,8 +172,7 @@ test('auto-start is turned on by create, assign and default-to-operator only', a
   await s.post('/api/default-operator', { operatorId: null });
   await s.post(`/api/operators/${operator.id}/delete`, {});
   assert.equal(calls(), 3);
-  await s.close();
-});
+}));
 
 // Invariant: the routing rule: an inbox's own assignment beats the default; unassigned with no default is None.
 test('routeOf: assignment beats default; neither is null', () => {
@@ -178,8 +185,7 @@ test('routeOf: assignment beats default; neither is null', () => {
 
 // Invariant: the old notify surface is gone, and api/sessions answers one row per remembered conductor, joined to
 // cc, with liveness decided by `status`.
-test('POST api/notify is gone; api/sessions lists remembered conductors with their liveness', async () => {
-  const s = await setup();
+test('POST api/notify is gone; api/sessions lists remembered conductors with their liveness', () => scoped(async (s) => {
   assert.deepEqual((await s.post('/api/notify', { sessionId: 'x' })).json.code, 'NOT_FOUND');
   const { operator } = await s.create('alpha');
   await s.create('beta');
@@ -196,5 +202,4 @@ test('POST api/notify is gone; api/sessions lists remembered conductors with the
   assert.equal((await sessions()).sessions[0].live, false);
   s.cc.state.instances = [];
   assert.deepEqual((await sessions()).sessions, [{ operatorId: operator.id, sessionId: 'N1', status: null, displayStatus: null, live: false }]);
-  await s.close();
-});
+}));

@@ -14,6 +14,21 @@ import { connectPersonal, fakeCc, fakeClock, makeInstall, syncAll, tmpDir } from
 const SENTINEL = 'SENTINEL-BODY-7f3a do not leak me';
 const START = 'You are the inbox operator. Triage mail.';
 
+// Makes obj[name]() run once, whoever calls it first.
+function once(obj, name) {
+  const original = obj[name].bind(obj);
+  let result;
+  let called = false;
+  obj[name] = () => { if (!called) { called = true; result = original(); } return result; };
+}
+
+// Runs a test body against a fresh setup and always tears it down: a failing assertion fails the test instead of
+// leaving servers open, which would hang the runner.
+async function scoped(fn) {
+  const s = await setup();
+  try { await fn(s); } finally { await s.close(); }
+}
+
 async function setup() {
   const cc = await fakeCc({ instances: [] });
   const clock = fakeClock();
@@ -45,6 +60,7 @@ async function setup() {
       await new Promise((r) => setImmediate(r));
     }
   };
+  for (const [obj, name] of [[a, 'close'], [b, 'close'], [cc, 'close']]) once(obj, name); // a test may close an install itself
   return { cc, clock, shareDir, a, b, P, T, tick, fromBob, operator, sequence, waitFor, close: async () => { await a.close(); await b.close(); cc.close(); } };
 }
 
@@ -54,8 +70,7 @@ const failure = (message = 'boom') => ({ status: 500, body: { error: message } }
 
 // Invariant: mail routed to None is never notified, and routing it later does not announce what already arrived (a
 // None inbox advances its watermark as mail is accepted); mail that arrives after routing is notified.
-test('unrouted mail is not notified, and a default set later does not announce it', async () => {
-  const s = await setup();
+test('unrouted mail is not notified, and a default set later does not announce it', () => scoped(async (s) => {
   await s.fromBob(s.P, 2);
   await s.tick();
   assert.deepEqual(s.cc.state.prompts, []);
@@ -68,14 +83,12 @@ test('unrouted mail is not notified, and a default set later does not announce i
   await s.fromBob(s.P, 1);
   await s.tick();
   assert.equal(s.cc.state.prompts.length, 1);
-  await s.close();
-});
+}));
 
 // Invariant: with no remembered conductor the delivery is exactly spawn → title → one prompt, in that order; the
 // spawn body is a normal conductor, the title is the operator's name, the prompt is its start prompt then the
 // counts and no body, and the session is remembered.
-test('a default operator without a conductor spawns, titles, then sends one first prompt', async () => {
-  const s = await setup();
+test('a default operator without a conductor spawns, titles, then sends one first prompt', () => scoped(async (s) => {
   const op = await s.operator('alpha');
   await s.a.notifier.setDefaultOperator(op.id);
   await s.fromBob(s.P, 2);
@@ -91,13 +104,11 @@ test('a default operator without a conductor spawns, titles, then sends one firs
   assert.equal(text.includes('SENTINEL'), false, 'no body in the prompt');
   assert.equal(s.a.notifier.view().operators[0].sessionId, 'N1');
   assert.equal(s.a.notifier.view().operators[0].owed, 0);
-  await s.close();
-});
+}));
 
 // Invariant: a live remembered conductor gets the prompt whatever it is doing (a send into a busy one steers its
 // turn), with no spawn, no title and no start prompt.
-test('a busy live conductor is prompted without spawning or titling', async () => {
-  const s = await setup();
+test('a busy live conductor is prompted without spawning or titling', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   await s.fromBob();
@@ -110,8 +121,7 @@ test('a busy live conductor is prompted without spawning or titling', async () =
   assert.equal(s.cc.state.prompts[1].text.startsWith('[code-inbox]'), true);
   assert.equal(s.cc.state.spawns.length, 1);
   assert.equal(s.cc.state.titles.length, 1);
-  await s.close();
-});
+}));
 
 // Invariant: a remembered conductor that is exited, crashed or unlisted is waited for inside NOTIFY_SPAWN_GRACE_MS
 // (cc may still be restoring it) and replaced by exactly one new conductor after it.
@@ -120,8 +130,7 @@ for (const [label, kill] of [
   ['crashed', (s) => { s.cc.state.instances.find((r) => r.sessionId === 'N1').status = 'crashed'; }],
   ['unlisted', (s) => { s.cc.state.instances = []; }],
 ]) {
-  test(`a ${label} remembered conductor is waited for, then replaced once`, async () => {
-    const s = await setup();
+  test(`a ${label} remembered conductor is waited for, then replaced once`, () => scoped(async (s) => {
     const op = await s.operator();
     await s.a.notifier.setDefaultOperator(op.id);
     await s.fromBob();
@@ -138,14 +147,12 @@ for (const [label, kill] of [
     assert.equal(s.cc.state.prompts[1].sessionId, 'N2');
     assert.equal(s.cc.state.prompts[1].text.startsWith(START), true, 'the replacement is a first prompt');
     assert.equal(s.a.notifier.view().operators[0].sessionId, 'N2');
-    await s.close();
-  });
+  }));
 }
 
 // Invariant: the remembered conductor and the watermarks persist: a restart reuses the conductor, never repeats
 // delivered mail, and delivers mail that was owed when the backend stopped.
-test('a restart reuses the remembered conductor and neither repeats nor loses mail', async () => {
-  const s = await setup();
+test('a restart reuses the remembered conductor and neither repeats nor loses mail', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   await s.fromBob();
@@ -155,25 +162,25 @@ test('a restart reuses the remembered conductor and neither repeats nor loses ma
   await s.a.close();
   const clock = fakeClock();
   const again = await makeInstall(null, { dataDir: s.a.dataDir, env: s.cc.env, schedule: clock.schedule, now: clock.now });
-  assert.equal(again.notifier.view().operators[0].sessionId, 'N1');
-  clock.advance(NOTIFY_DEBOUNCE_MS);
-  await again.notifier.settled();
-  assert.equal(s.cc.state.prompts.length, 2, 'the owed mail is delivered once');
-  assert.match(s.cc.state.prompts[1].text, /1 from bob/);
-  assert.equal(s.cc.state.prompts[1].sessionId, 'N1');
-  assert.equal(s.cc.state.spawns.length, 1, 'no second conductor');
-  clock.advance(NOTIFY_RETRY_MS);
-  await again.notifier.settled();
-  assert.equal(s.cc.state.prompts.length, 2, 'nothing repeated');
-  await again.close();
-  await s.b.close();
-  s.cc.close();
-});
+  try {
+    assert.equal(again.notifier.view().operators[0].sessionId, 'N1');
+    clock.advance(NOTIFY_DEBOUNCE_MS);
+    await again.notifier.settled();
+    assert.equal(s.cc.state.prompts.length, 2, 'the owed mail is delivered once');
+    assert.match(s.cc.state.prompts[1].text, /1 from bob/);
+    assert.equal(s.cc.state.prompts[1].sessionId, 'N1');
+    assert.equal(s.cc.state.spawns.length, 1, 'no second conductor');
+    clock.advance(NOTIFY_RETRY_MS);
+    await again.notifier.settled();
+    assert.equal(s.cc.state.prompts.length, 2, 'nothing repeated');
+  } finally {
+    await again.close();
+  }
+}));
 
 // Invariant: a refused spawn spawns once per attempt, names itself in lastError, and the retry that succeeds
 // delivers exactly one prompt (a burst never starts two conductors).
-test('a refused spawn is retried; one conductor and one prompt result', async () => {
-  const s = await setup();
+test('a refused spawn is retried; one conductor and one prompt result', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   s.cc.state.spawn = () => failure('no capacity');
@@ -186,13 +193,11 @@ test('a refused spawn is retried; one conductor and one prompt result', async ()
   assert.equal(s.cc.state.spawns.length, 2);
   assert.equal(s.cc.state.prompts.length, 1);
   assert.equal(s.a.notifier.view().operators[0].lastError, null);
-  await s.close();
-});
+}));
 
 // Invariant: a spawned conductor is remembered before anything else, so a refused title is retried on the SAME
 // session (no leaked conductor) and then the start prompt and text go out together.
-test('a refused title is retried on the same conductor', async () => {
-  const s = await setup();
+test('a refused title is retried on the same conductor', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   s.cc.state.setTitle = () => failure('title down');
@@ -209,13 +214,11 @@ test('a refused title is retried on the same conductor', async () => {
   assert.equal(s.cc.state.titles[1].sessionId, 'N1');
   assert.equal(s.cc.state.prompts.length, 1);
   assert.equal(s.cc.state.prompts[0].text.startsWith(`${START}\n\n`), true);
-  await s.close();
-});
+}));
 
 // Invariant: a refused first prompt is re-sent, start prompt included, to the same conductor (the `step` resumes);
 // later prompts carry no start prompt.
-test('a refused first prompt is re-sent with the start prompt to the same conductor', async () => {
-  const s = await setup();
+test('a refused first prompt is re-sent with the start prompt to the same conductor', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   s.cc.state.sendPrompt = () => refuse();
@@ -235,12 +238,10 @@ test('a refused first prompt is re-sent with the start prompt to the same conduc
   await s.tick();
   assert.equal(s.cc.state.prompts.length, 3);
   assert.equal(s.cc.state.prompts[2].text.startsWith('[code-inbox]'), true);
-  await s.close();
-});
+}));
 
 // Invariant: one operator's mail from several inboxes is coalesced into one prompt naming each inbox.
-test('a burst across two inboxes of one operator is one prompt', async () => {
-  const s = await setup();
+test('a burst across two inboxes of one operator is one prompt', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   await s.fromBob(s.P, 2);
@@ -250,13 +251,11 @@ test('a burst across two inboxes of one operator is one prompt', async () => {
   const { text } = s.cc.state.prompts[0];
   assert.ok(text.includes(`(${s.P.slice(0, 8)})`) && text.includes(`(${s.T.slice(0, 8)})`), text);
   assert.match(text, /inbox team/);
-  await s.close();
-});
+}));
 
 // Invariant: operators do not wait on each other: one that keeps failing never delays another's delivery, and
 // each keeps its own lastError.
-test('a failing operator does not delay another operator', async () => {
-  const s = await setup();
+test('a failing operator does not delay another operator', () => scoped(async (s) => {
   const alpha = await s.operator('alpha');
   const beta = await s.operator('beta');
   await s.a.notifier.assignInbox(s.P, alpha.id);
@@ -274,13 +273,11 @@ test('a failing operator does not delay another operator', async () => {
   assert.equal(s.cc.state.prompts.length, 2, 'beta delivers again while alpha is still failing');
   const betaSession = s.cc.state.titles.find((t) => t.title === 'beta').sessionId;
   assert.equal(s.cc.state.prompts.every((p) => p.sessionId === betaSession), true);
-  await s.close();
-});
+}));
 
 // Invariant: watermarks follow the inbox, not the operator: reassigning an inbox moves its undelivered mail to the
 // new operator and never repeats what the old one delivered.
-test('reassigning an inbox hands its undelivered mail over and does not repeat delivered mail', async () => {
-  const s = await setup();
+test('reassigning an inbox hands its undelivered mail over and does not repeat delivered mail', () => scoped(async (s) => {
   const alpha = await s.operator('alpha');
   const beta = await s.operator('beta');
   await s.a.notifier.setDefaultOperator(alpha.id);
@@ -298,13 +295,11 @@ test('reassigning an inbox hands its undelivered mail over and does not repeat d
   assert.match(s.cc.state.prompts[2].text, /: 2 from bob/);
   await s.tick(NOTIFY_RETRY_MS);
   assert.equal(s.cc.state.prompts.length, 3, 'alpha no longer announces P');
-  await s.close();
-});
+}));
 
 // Invariant: a message inside a prompt in flight is reserved to it: reassigning its inbox mid-send never puts it in
 // a second prompt.
-test('a message in flight is announced once even when its inbox is reassigned', async () => {
-  const s = await setup();
+test('a message in flight is announced once even when its inbox is reassigned', () => scoped(async (s) => {
   const alpha = await s.operator('alpha');
   const beta = await s.operator('beta');
   await s.a.notifier.setDefaultOperator(alpha.id);
@@ -326,12 +321,10 @@ test('a message in flight is announced once even when its inbox is reassigned', 
   await s.tick(NOTIFY_RETRY_MS);
   assert.equal(s.cc.state.prompts.length, 2);
   assert.equal(s.cc.state.prompts.every((p) => p.sessionId === 'N1'), true);
-  await s.close();
-});
+}));
 
 // Invariant: clearing the default drops the mail it owed: it is never announced, even when a default is set again.
-test('mail owed when the default is cleared is never announced', async () => {
-  const s = await setup();
+test('mail owed when the default is cleared is never announced', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   await s.fromBob(s.P, 2); // owed, not yet delivered
@@ -344,24 +337,20 @@ test('mail owed when the default is cleared is never announced', async () => {
   await s.tick();
   assert.equal(s.cc.state.prompts.length, 1);
   assert.match(s.cc.state.prompts[0].text, /: 1 from bob/);
-  await s.close();
-});
+}));
 
 // Invariant: this install's own messages never notify it.
-test('own messages do not notify', async () => {
-  const s = await setup();
+test('own messages do not notify', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   await s.a.engine.sendMessage(s.P, 'from alice herself');
   await s.tick();
   assert.deepEqual(s.cc.state.prompts, []);
-  await s.close();
-});
+}));
 
 // Invariant: "new" is decided by local acceptance seq, never the sender's clock: a backdated message is still
 // unread and still notified.
-test('a backdated message from a peer is still unread and still notified', async () => {
-  const s = await setup();
+test('a backdated message from a peer is still unread and still notified', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   await s.fromBob();
@@ -375,12 +364,10 @@ test('a backdated message from a peer is still unread and still notified', async
   await s.tick();
   assert.equal(s.cc.state.prompts.length, 2);
   assert.match(s.cc.state.prompts[1].text, /1 from bob/);
-  await s.close();
-});
+}));
 
 // Invariant: deleting an operator is final: a flush of it still in flight persists nothing for it afterwards.
-test('deleting an operator mid-flush leaves nothing of it in notify.json', async () => {
-  const s = await setup();
+test('deleting an operator mid-flush leaves nothing of it in notify.json', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   let release;
@@ -395,13 +382,11 @@ test('deleting an operator mid-flush leaves nothing of it in notify.json', async
   const saved = JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8'));
   assert.deepEqual(saved.operators, {});
   assert.deepEqual(s.a.notifier.view().operators, []);
-  await s.close();
-});
+}));
 
 // Invariant: every message ends up delivered once or still owed: a delivery never advances an inbox's watermark past
 // a lower message another prompt still holds, and never repeats a message it already delivered.
-test('a held prompt that fails after its inbox was reassigned is still owed, and nothing is announced twice', async () => {
-  const s = await setup();
+test('a held prompt that fails after its inbox was reassigned is still owed, and nothing is announced twice', () => scoped(async (s) => {
   const alpha = await s.operator('alpha');
   const beta = await s.operator('beta');
   await s.a.notifier.setDefaultOperator(alpha.id);
@@ -427,13 +412,11 @@ test('a held prompt that fails after its inbox was reassigned is still owed, and
   assert.equal(s.cc.state.prompts.filter((p) => p.sessionId !== 'N1').length, 2, 'nothing announced a third time');
   assert.equal(s.a.notifier.view().operators.every((o) => o.owed === 0), true);
   assert.deepEqual(savedNotify(s).delivered, {}, 'announced seqs above the watermark are pruned once the gap is delivered');
-  await s.close();
-});
+}));
 
 // Invariant: `delivered` stays bounded: across repeated hold, reassign and fail cycles it ends empty each time, and
 // every message was announced exactly once.
-test('repeated hold, reassign and fail cycles leave no delivered entries behind', async () => {
-  const s = await setup();
+test('repeated hold, reassign and fail cycles leave no delivered entries behind', () => scoped(async (s) => {
   const alpha = await s.operator('alpha');
   const beta = await s.operator('beta');
   await s.a.notifier.setDefaultOperator(alpha.id);
@@ -466,13 +449,11 @@ test('repeated hold, reassign and fail cycles leave no delivered entries behind'
     assert.equal(s.cc.state.prompts.length, before + 3, `cycle ${i}: X once, Y once, plus the refused attempt`);
     [owner, other] = [other, owner];
   }
-  await s.close();
-});
+}));
 
 // Invariant: an announced message above a gap survives a restart as such: after it only the gap is delivered, once,
 // and the entry is pruned.
-test('a restart with an announced message above an undelivered one delivers only the gap', async () => {
-  const s = await setup();
+test('a restart with an announced message above an undelivered one delivers only the gap', () => scoped(async (s) => {
   const alpha = await s.operator('alpha');
   const beta = await s.operator('beta');
   await s.a.notifier.setDefaultOperator(alpha.id);
@@ -498,31 +479,29 @@ test('a restart with an announced message above an undelivered one delivers only
   const toBeta = () => s.cc.state.prompts.filter((p) => p.sessionId === 'N1').length;
   const clock = fakeClock();
   const again = await makeInstall(null, { dataDir: s.a.dataDir, env: s.cc.env, schedule: clock.schedule, now: clock.now });
-  clock.advance(NOTIFY_DEBOUNCE_MS);
-  await again.notifier.settled();
-  assert.equal(toBeta(), 3, 'one prompt for the gap');
-  assert.match(s.cc.state.prompts.filter((p) => p.sessionId === 'N1').at(-1).text, /: 1 from bob/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8')).delivered, {});
-  clock.advance(NOTIFY_RETRY_MS);
-  await again.notifier.settled();
-  assert.equal(toBeta(), 3);
-  await again.close();
-  await s.b.close();
-  s.cc.close();
-});
+  try {
+    clock.advance(NOTIFY_DEBOUNCE_MS);
+    await again.notifier.settled();
+    assert.equal(toBeta(), 3, 'one prompt for the gap');
+    assert.match(s.cc.state.prompts.filter((p) => p.sessionId === 'N1').at(-1).text, /: 1 from bob/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8')).delivered, {});
+    clock.advance(NOTIFY_RETRY_MS);
+    await again.notifier.settled();
+    assert.equal(toBeta(), 3);
+  } finally {
+    await again.close();
+  }
+}));
 
 // Invariant: None-routed mail only stops being notified: it stays unread in its inbox.
-test('mail routed to None stays unread', async () => {
-  const s = await setup();
+test('mail routed to None stays unread', () => scoped(async (s) => {
   await s.fromBob(s.P, 2);
   await s.tick();
   assert.equal(s.a.engine.listInboxes().find((b) => b.id === s.P).unread, 2);
-  await s.close();
-});
+}));
 
 // Invariant: stop() is final: a flush still in flight when it is called arms no lane afterwards.
-test('a flush in flight at stop() re-arms nothing', async () => {
-  const s = await setup();
+test('a flush in flight at stop() re-arms nothing', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   let release;
@@ -534,12 +513,10 @@ test('a flush in flight at stop() re-arms nothing', async () => {
   release({ status: 200, body: { ok: false, code: 'SESSION_NOT_LIVE', reason: 'gone' } });
   await s.a.notifier.settled();
   assert.equal(s.clock.pending(), 0);
-  await s.close();
-});
+}));
 
 // Invariant: deleting an operator while its conductor is being titled leaves nothing of it and sends no prompt.
-test('deleting an operator during the title step persists nothing and sends nothing', async () => {
-  const s = await setup();
+test('deleting an operator during the title step persists nothing and sends nothing', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(op.id);
   let release;
@@ -553,15 +530,11 @@ test('deleting an operator during the title step persists nothing and sends noth
   await s.a.notifier.settled();
   assert.deepEqual(s.cc.state.prompts, []);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8')).operators, {});
-  await s.close();
-});
+}));
 
-// Invariant: an operator deleted while its conductor's title step is being saved gets no prompt and leaves nothing in
-// notify.json. The store lock is held so that the flush waits in the save that follows the title, and the delete
-// lands while it waits; the flush is released only afterwards. (That the flush is already waiting in that save is
-// ensured by a short settle, not by a signal the fakes can give.)
-test('deleting an operator while the post-title save is pending sends nothing', async () => {
-  const s = await setup();
+// Invariant: deleting an operator in the middle of its first delivery sequence sends no prompt and persists nothing
+// for it. The store lock is held so the delete lands while the flush is still saving its progress.
+test('deleting an operator while the post-title save is pending sends nothing', () => scoped(async (s) => {
   const op = await s.operator();
   await s.a.notifier.setDefaultOperator(null);
   await s.a.notifier.assignInbox(s.P, op.id);
@@ -582,5 +555,4 @@ test('deleting an operator while the post-title save is pending sends nothing', 
   await s.a.notifier.settled();
   assert.deepEqual(s.cc.state.prompts, []);
   assert.deepEqual(savedNotify(s).operators, {});
-  await s.close();
-});
+}));
