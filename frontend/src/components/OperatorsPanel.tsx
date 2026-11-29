@@ -11,8 +11,10 @@ import { Panel } from './Panel';
 const SESSIONS_POLL_MS = 10_000;
 
 // Where an operator's conductor is, as cc reports it.
-function conductorText(op: OperatorView, session: Session | undefined): string {
+// `known`: cc's session list has loaded (and is still loading).
+function conductorText(op: OperatorView, session: Session | undefined, known: boolean): string {
   if (!op.sessionId) return 'no conductor yet: one starts with the next mail';
+  if (!known) return 'checking…';
   if (session?.live) return `${session.displayStatus ?? session.status ?? 'running'} (${op.sessionId.slice(0, 8)})`;
   return 'not running: a new one starts with the next mail';
 }
@@ -72,7 +74,7 @@ export function OperatorsPanel({ state, refresh }: { state: State; refresh: () =
                     <ConfirmButton label="Delete" confirmLabel="Delete operator" disabled={busy} onConfirm={() => void run(() => api.deleteOperator(o.id))} />
                   </div>
                   <dl className="facts">
-                    <dt>Conductor</dt><dd>{conductorText(o, sessions?.find((s) => s.operatorId === o.id))}</dd>
+                    <dt>Conductor</dt><dd>{conductorText(o, sessions?.find((s) => s.operatorId === o.id), sessions !== null && listError === null)}</dd>
                     <dt>Owed</dt><dd>{o.owed} message(s) not yet announced</dd>
                     <dt>Last delivery</dt><dd>{o.lastDelivery ? `${when(o.lastDelivery.at)}: ${o.lastDelivery.count} message(s)` : '—'}</dd>
                     {o.lastError && <><dt>Waiting</dt><dd>{o.lastError.reason}</dd></>}

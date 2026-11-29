@@ -6,6 +6,7 @@ import { NOTIFY_DEBOUNCE_MS, NOTIFY_RETRY_MS, NOTIFY_SPAWN_GRACE_MS } from '../s
 import { loadIdentity } from '../src/identity.js';
 import { encodeRecord } from '../src/records.js';
 import { SHARE_ROOT } from '../src/transport/fileShare.js';
+import { withLock } from '../src/mutex.js';
 import { connectPersonal, fakeCc, fakeClock, makeInstall, syncAll, tmpDir } from './helpers.mjs';
 
 // alice's install notifies operators' conductors (via fakeCc, on a fake clock); bob sends her mail. P is the
@@ -47,6 +48,7 @@ async function setup() {
   return { cc, clock, shareDir, a, b, P, T, tick, fromBob, operator, sequence, waitFor, close: async () => { await a.close(); await b.close(); cc.close(); } };
 }
 
+const savedNotify = (s) => JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8'));
 const refuse = (code = 'SESSION_NOT_LIVE') => ({ status: 200, body: { ok: false, code, reason: 'refused' } });
 const failure = (message = 'boom') => ({ status: 500, body: { error: message } });
 
@@ -424,6 +426,97 @@ test('a held prompt that fails after its inbox was reassigned is still owed, and
   await s.tick(NOTIFY_RETRY_MS);
   assert.equal(s.cc.state.prompts.filter((p) => p.sessionId !== 'N1').length, 2, 'nothing announced a third time');
   assert.equal(s.a.notifier.view().operators.every((o) => o.owed === 0), true);
+  assert.deepEqual(savedNotify(s).delivered, {}, 'announced seqs above the watermark are pruned once the gap is delivered');
+  await s.close();
+});
+
+// Invariant: `delivered` stays bounded: across repeated hold, reassign and fail cycles it ends empty each time, and
+// every message was announced exactly once.
+test('repeated hold, reassign and fail cycles leave no delivered entries behind', async () => {
+  const s = await setup();
+  const alpha = await s.operator('alpha');
+  const beta = await s.operator('beta');
+  await s.a.notifier.setDefaultOperator(alpha.id);
+  await s.fromBob();
+  await s.tick(); // alpha: N1
+  await s.a.notifier.assignInbox(s.P, beta.id);
+  await s.fromBob();
+  await s.tick(); // beta: N2
+  await s.a.notifier.assignInbox(s.P, alpha.id);
+  const sessions = { [alpha.id]: 'N1', [beta.id]: 'N2' };
+  let owner = alpha;
+  let other = beta;
+  for (let i = 0; i < 3; i += 1) {
+    let release = null;
+    s.cc.state.sendPrompt = ({ sessionId }) => (sessionId === sessions[owner.id] ? new Promise((r) => { release = r; }) : null);
+    const before = s.cc.state.prompts.length;
+    await s.fromBob(); // X, held by owner
+    s.clock.advance(NOTIFY_RETRY_MS); // past any retry a refused cycle left armed
+    await s.waitFor(() => release, `cycle ${i}: the held send_prompt`);
+    await s.a.notifier.assignInbox(s.P, other.id);
+    await s.fromBob(); // Y, delivered by the other operator
+    s.clock.advance(NOTIFY_RETRY_MS);
+    await s.waitFor(() => s.cc.state.prompts.length === before + 2, `cycle ${i}: the other operator's prompt`);
+    release({ status: 200, body: { ok: false, code: 'SESSION_NOT_LIVE', reason: 'gone' } });
+    await s.a.notifier.settled();
+    s.cc.state.sendPrompt = null;
+    await s.tick(NOTIFY_RETRY_MS); // the other operator delivers X
+    assert.deepEqual(savedNotify(s).delivered, {}, `cycle ${i}`);
+    assert.equal(s.a.notifier.view().operators.every((o) => o.owed === 0), true);
+    assert.equal(s.cc.state.prompts.length, before + 3, `cycle ${i}: X once, Y once, plus the refused attempt`);
+    [owner, other] = [other, owner];
+  }
+  await s.close();
+});
+
+// Invariant: an announced message above a gap survives a restart as such: after it only the gap is delivered, once,
+// and the entry is pruned.
+test('a restart with an announced message above an undelivered one delivers only the gap', async () => {
+  const s = await setup();
+  const alpha = await s.operator('alpha');
+  const beta = await s.operator('beta');
+  await s.a.notifier.setDefaultOperator(alpha.id);
+  await s.a.notifier.assignInbox(s.P, beta.id);
+  await s.fromBob();
+  await s.tick(); // beta: N1
+  await s.a.notifier.assignInbox(s.P, alpha.id);
+  await s.fromBob();
+  await s.tick(); // alpha: N2
+  let release = null;
+  s.cc.state.sendPrompt = ({ sessionId }) => (sessionId === 'N2' ? new Promise((r) => { release = r; }) : null);
+  await s.fromBob(); // X, held by alpha
+  s.clock.advance(NOTIFY_DEBOUNCE_MS);
+  await s.waitFor(() => release, "alpha's held send_prompt");
+  await s.a.notifier.assignInbox(s.P, beta.id);
+  await s.fromBob(); // Y, delivered by beta
+  s.clock.advance(NOTIFY_DEBOUNCE_MS);
+  await s.waitFor(() => s.cc.state.prompts.filter((p) => p.sessionId === 'N1').length === 2, "beta's prompt");
+  await s.waitFor(() => savedNotify(s).delivered[s.P]?.length === 1, 'the delivered entry');
+  await s.a.close(); // X is still in flight: it is lost with the process and still owed
+  release({ status: 200, body: { ok: false, code: 'SESSION_NOT_LIVE', reason: 'gone' } });
+  s.cc.state.sendPrompt = null;
+  const toBeta = () => s.cc.state.prompts.filter((p) => p.sessionId === 'N1').length;
+  const clock = fakeClock();
+  const again = await makeInstall(null, { dataDir: s.a.dataDir, env: s.cc.env, schedule: clock.schedule, now: clock.now });
+  clock.advance(NOTIFY_DEBOUNCE_MS);
+  await again.notifier.settled();
+  assert.equal(toBeta(), 3, 'one prompt for the gap');
+  assert.match(s.cc.state.prompts.filter((p) => p.sessionId === 'N1').at(-1).text, /: 1 from bob/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8')).delivered, {});
+  clock.advance(NOTIFY_RETRY_MS);
+  await again.notifier.settled();
+  assert.equal(toBeta(), 3);
+  await again.close();
+  await s.b.close();
+  s.cc.close();
+});
+
+// Invariant: None-routed mail only stops being notified: it stays unread in its inbox.
+test('mail routed to None stays unread', async () => {
+  const s = await setup();
+  await s.fromBob(s.P, 2);
+  await s.tick();
+  assert.equal(s.a.engine.listInboxes().find((b) => b.id === s.P).unread, 2);
   await s.close();
 });
 
@@ -460,5 +553,34 @@ test('deleting an operator during the title step persists nothing and sends noth
   await s.a.notifier.settled();
   assert.deepEqual(s.cc.state.prompts, []);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.a.dataDir, 'notify.json'), 'utf8')).operators, {});
+  await s.close();
+});
+
+// Invariant: an operator deleted while its conductor's title step is being saved gets no prompt and leaves nothing in
+// notify.json. The store lock is held so that the flush waits in the save that follows the title, and the delete
+// lands while it waits; the flush is released only afterwards. (That the flush is already waiting in that save is
+// ensured by a short settle, not by a signal the fakes can give.)
+test('deleting an operator while the post-title save is pending sends nothing', async () => {
+  const s = await setup();
+  const op = await s.operator();
+  await s.a.notifier.setDefaultOperator(null);
+  await s.a.notifier.assignInbox(s.P, op.id);
+  let openGate;
+  s.cc.state.setTitle = async () => {
+    await s.a.notifier.assignInbox(s.P, null);
+    await new Promise((ready) => { void withLock(`store:${s.a.dataDir}`, () => new Promise((gate) => { openGate = gate; ready(); })); });
+    return null;
+  };
+  await s.fromBob();
+  s.clock.advance(NOTIFY_DEBOUNCE_MS);
+  await s.waitFor(() => openGate && s.cc.state.titles.length === 1, 'the title request');
+  await new Promise((r) => setTimeout(r, 20)); // the flush now waits in its save
+  const deleted = s.a.notifier.deleteOperator(op.id);
+  await s.waitFor(() => s.a.engine.settings().routing.operators.length === 0, 'the routing without the operator');
+  openGate();
+  await deleted;
+  await s.a.notifier.settled();
+  assert.deepEqual(s.cc.state.prompts, []);
+  assert.deepEqual(savedNotify(s).operators, {});
   await s.close();
 });

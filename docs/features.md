@@ -112,7 +112,7 @@ Every body and name renders as React text, whoever wrote it: the local human, an
 
 An **operator** is a named conductor role with a start prompt. Each inbox routes to an operator; mail in it notifies that operator's conductor ([Notifications to operators](#notifications-to-operators)).
 
-- **List:** one row per operator: its name, its conductor (cc's display status and the session id's first 8 characters, "no conductor yet" before the first delivery, or "not running" when cc no longer lists a live session), how many messages are owed it, the last delivery and, while one waits, why.
+- **List:** one row per operator: its name, its conductor (cc's display status and the session id's first 8 characters, "no conductor yet" before the first delivery, "checking…" while cc's session list is loading or unavailable, or "not running" when cc lists no live session for it), how many messages are owed it, the last delivery and, while one waits, why.
 - **Add operator:** a name and a start prompt (may be empty). **Edit** changes either; **Delete** takes a confirmation. Refusals show as `CODE: message`: `OPERATOR_INVALID` (a name that is empty, over `OPERATOR_NAME_MAX` characters or holds a control character; a start prompt over `START_PROMPT_MAX`), `OPERATOR_NAME_TAKEN` (names are unique), `OPERATOR_IN_USE` (the operator is the default or an inbox this install belongs to is assigned to it). Limits: `src/operators.js`.
 - **Default operator:** a select of None and every operator. Inboxes without an assignment follow it.
 - **Routing:** one select per inbox: **(default)** or an operator. While the default is None, a line says that mail in inboxes on (default) is not notified.
@@ -154,7 +154,7 @@ Every agent of the install is offered every tool in `conductor.plugin.json` (`au
 - **Independent operators:** each has its own debounce, retry, last error and conductor. One that keeps failing never delays another.
 - **Delivery:**
   - To the operator's remembered conductor when cc lists it live (any status except exited or crashed), whatever it is doing: into a busy conductor the prompt steers its turn.
-  - Without one, the plugin starts a conductor (a normal top-level `.conduct` session, archived on exit), sets its title to the operator's name, then sends ONE first prompt: the start prompt, a blank line, then the notification text. The session id is remembered before the title and prompt, so a failure after the spawn is retried on the same conductor at the step it missed; a refused first prompt is re-sent with the start prompt.
+  - Without one, the plugin starts a conductor (a normal top-level `.conduct` session, archived on exit), sets its title to the operator's name, then sends ONE first prompt: the notification text, preceded by the start prompt and a blank line when the start prompt is non-empty. The session id is remembered before the title and prompt, so a failure after the spawn is retried on the same conductor at the step it missed; a refused first prompt is re-sent with the start prompt.
   - Later prompts carry only the notification text.
   - A refused or failed step is retried every `NOTIFY_RETRY_MS`, with its reason shown on the operator.
 - **A missing conductor:** one that is exited, crashed or unlisted is waited for during the first `NOTIFY_SPAWN_GRACE_MS` after the backend starts (cc restores its sessions after booting); after that a new one replaces it. The spawn request has a `NOTIFY_SPAWN_TIMEOUT_MS` deadline.

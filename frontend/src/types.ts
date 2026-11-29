@@ -18,7 +18,7 @@ export interface OperatorView {
   sessionId: string | null;
   step: 'title' | 'prompt' | null;
   owed: number;
-  lastDelivery: { at: number; count: number; text: string; sessionId: string; spawned: boolean } | null;
+  lastDelivery: { at: number; count: number; text: string; sessionId: string; firstPrompt: boolean } | null;
   lastError: { at: number; reason: string } | null;
 }
 

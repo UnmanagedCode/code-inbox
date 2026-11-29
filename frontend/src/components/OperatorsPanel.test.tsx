@@ -84,6 +84,27 @@ describe('OperatorsPanel', () => {
     ]);
   });
 
+  // Invariant: a shared inbox routes like a personal one: its select posts the operator for that inbox.
+  it('the Routing select of a shared inbox posts its operator', async () => {
+    const calls = stubFetch();
+    const refresh = vi.fn();
+    const shared: Inbox = { id: 's'.repeat(32), kind: 'shared', name: 'team', owner: null, members: [], unread: 0 };
+    const state = { ...stateWith({ operators: [op('o1', 'triage')] }), inboxes: [inbox, shared] } as unknown as State;
+    render(<OperatorsPanel state={state} refresh={refresh} />);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Operator for team' }), { target: { value: 'o1' } });
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual([{ url: `api/inboxes/${shared.id}/operator`, body: { operatorId: 'o1' } }]);
+  });
+
+  // Invariant: while cc's session list is unavailable the page does not claim a remembered conductor is not running.
+  it('says "checking…", not "not running", while the session list is unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'down', code: 'CONDUCTOR_UNAVAILABLE' }), { status: 503 })));
+    render(<OperatorsPanel state={stateWith({ operators: [op('o1', 'triage', { sessionId: 'N1xxxxxxxx' })] })} refresh={vi.fn()} />);
+    await screen.findByRole('alert');
+    expect(screen.getByText('checking…')).toBeTruthy();
+    expect(screen.queryByText(/not running/)).toBeNull();
+  });
+
   // Invariant: with no default, the page says unassigned inboxes are not notified.
   it('says mail on (default) is not notified while the default is None', () => {
     stubFetch();

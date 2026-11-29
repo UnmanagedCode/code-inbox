@@ -56,6 +56,7 @@ test('invalid operators are refused with OPERATOR_INVALID or BAD_REQUEST and cha
     [{ name: 'ok', startPrompt: 'x'.repeat(START_PROMPT_MAX + 1) }, 'OPERATOR_INVALID', 400],
     [{ name: 7, startPrompt: '' }, 'BAD_REQUEST', 400],
     [{ name: 'ok', startPrompt: 7 }, 'BAD_REQUEST', 400],
+    [{ name: 'ok', startPrompt: null }, 'BAD_REQUEST', 400],
     [{}, 'BAD_REQUEST', 400],
   ];
   for (const [body, code, status] of cases) {
@@ -64,6 +65,10 @@ test('invalid operators are refused with OPERATOR_INVALID or BAD_REQUEST and cha
     if (Object.keys(body).length === 0) continue; // an update that changes nothing is allowed
     const u = await s.post(`/api/operators/${operator.id}/update`, body);
     assert.equal(u.json.code, code, `update ${JSON.stringify(body).slice(0, 40)}`);
+  }
+  for (const body of [null, 'text', []]) {
+    const r = await s.post(`/api/operators/${operator.id}/update`, body);
+    assert.deepEqual([r.status, r.json.code], [400, 'BAD_REQUEST'], `update body ${JSON.stringify(body)}`);
   }
   assert.equal(JSON.stringify(s.a.engine.settings().routing), before);
   assert.equal((await s.post('/api/operators', { name: 'x'.repeat(OPERATOR_NAME_MAX), startPrompt: '' })).status, 200, 'the cap itself is allowed');

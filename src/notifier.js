@@ -181,7 +181,7 @@ export function createNotifier({
     for (const inbox of touched) advance(inbox);
     if (operatorOf(opId)) {
       rec.step = null;
-      l.lastDelivery = { at: now(), count: due.length, text, sessionId: rec.sessionId, spawned: first };
+      l.lastDelivery = { at: now(), count: due.length, text, sessionId: rec.sessionId, firstPrompt: first };
       l.lastError = null;
     }
     await save();

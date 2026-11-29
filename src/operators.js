@@ -42,19 +42,26 @@ function checkPrompt(startPrompt) {
   return startPrompt;
 }
 
+// An edit's input is a JSON object; only an absent `startPrompt` on create means ''.
+function checkInput(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new CodedError('BAD_REQUEST', 'the request body must be an object');
+}
+
 export function createOperator(routing, input) {
-  const name = checkName(routing, input?.name);
-  const startPrompt = checkPrompt(input?.startPrompt ?? '');
+  checkInput(input);
+  const name = checkName(routing, input.name);
+  const startPrompt = input.startPrompt === undefined ? '' : checkPrompt(input.startPrompt);
   const operator = { id: randomUUID(), name, startPrompt };
   return { routing: { ...routing, operators: [...routing.operators, operator] }, result: { operator } };
 }
 
 export function updateOperator(routing, id, input) {
   const current = need(routing, id);
+  checkInput(input);
   const operator = {
     ...current,
-    ...(input?.name === undefined ? {} : { name: checkName(routing, input.name, id) }),
-    ...(input?.startPrompt === undefined ? {} : { startPrompt: checkPrompt(input.startPrompt) }),
+    ...(input.name === undefined ? {} : { name: checkName(routing, input.name, id) }),
+    ...(input.startPrompt === undefined ? {} : { startPrompt: checkPrompt(input.startPrompt) }),
   };
   return { routing: { ...routing, operators: routing.operators.map((o) => (o.id === id ? operator : o)) }, result: { operator } };
 }
