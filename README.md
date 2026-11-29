@@ -73,6 +73,10 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 
 | Command | Does |
 |---|---|
+| `make` / `make help` | Lists the Makefile targets and variables, then `hub.js --help` |
+| `make setup` | Checks Node against `engines.node`; installs nothing (a hub needs no `npm install`) |
+| `make hub [HUB_HOST=H] [HUB_PORT=P]` | Runs a hub in the foreground ([Run the hub](#run-the-hub)) |
+| `make install` / `make test` | `npm install` / `npm test` |
 | `npm install` | Installs dev tools and builds the UI |
 | `npm start` | Starts the backend standalone (needs `CONDUCTOR_PLUGIN_DATA_DIR`, an absolute path; `PORT` defaults to an ephemeral port) |
 | `npm test` | Backend tests, then UI tests |
@@ -102,11 +106,13 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 ### Run the hub
 
 ```
-node hub.js [--host HOST] [--port PORT]      # or: npm run hub -- --host HOST --port PORT
+make hub                                      # loopback, default port
+make hub HUB_HOST=0.0.0.0 HUB_PORT=9000       # exposed
+node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- --host HOST --port PORT
 ```
 
 - Listens on `127.0.0.1:HUB_DEFAULT_PORT` by default. Expose it deliberately: `--host 0.0.0.0` (or an interface IP), or an SSH tunnel or reverse proxy to loopback. A non-loopback host logs a warning.
-- Stores nothing, holds no key, needs no `npm install` and no cc. SIGTERM / SIGINT stop it; a restart loses nothing.
+- `make setup` only checks Node (`engines.node`). Stores nothing, holds no key, needs no `npm install` and no cc. SIGTERM / SIGINT stop it; a restart loses nothing.
 - Every install that uses it adds a connection to its `host:port`; an install may use several hubs. The hub tells every client who else is on it (fingerprints and names); it cannot forge a sender, but it reads every record and sees who talks to whom.
 - Details, limits and the threat model: [docs/hub.md](docs/hub.md).
 
