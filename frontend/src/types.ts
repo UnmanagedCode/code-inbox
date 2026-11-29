@@ -26,7 +26,6 @@ export interface NotifyView {
   operators: OperatorView[];
   assignments: Record<string, string>;
   defaultOperator: string | null;
-  autoStart: { ok: boolean; autoStart?: boolean; code?: string; error?: string } | null;
 }
 
 export interface Coded { code: string; message: string }

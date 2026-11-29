@@ -55,12 +55,22 @@ describe('InboxList operator select', () => {
   it('does not open the inbox when the select changes', async () => {
     stubFetch();
     const { open, refresh } = setup();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Operator for bob' }), { target: { value: 'o1' } });
+    const select = screen.getByRole('combobox', { name: 'Operator for bob' });
+    expect(select.closest('button')).toBeNull();
+    fireEvent.click(select);
+    fireEvent.change(select, { target: { value: 'o1' } });
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     expect(open).not.toHaveBeenCalled();
     expect(screen.getByLabelText('2 unread')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /bob/ }));
     expect(open).toHaveBeenCalledWith(personal.id);
+  });
+
+  // Invariant: each row's select shows that inbox's current assignment, (default) when it has none.
+  it('shows the current assignment of each row', () => {
+    setup({ operators: [op('o1', 'triage'), op('o2', 'night')], assignments: { [shared.id]: 'o2' } });
+    expect((screen.getByRole('combobox', { name: 'Operator for team' }) as HTMLSelectElement).value).toBe('o2');
+    expect((screen.getByRole('combobox', { name: 'Operator for bob' }) as HTMLSelectElement).value).toBe('');
   });
 
   // Invariant: with no operators there is nothing to choose, so no select renders.

@@ -66,9 +66,7 @@ export function buildRoutes({ engine, notifier, cc, mcp }) {
           const row = rows.find((r) => r.sessionId === o.sessionId);
           return { operatorId: o.id, sessionId: o.sessionId, status: row?.status ?? null, displayStatus: row?.displayStatus ?? null, live: row ? isLiveRow(row) : false };
         });
-        let plugin = null;
-        try { plugin = await cc.pluginStatus(); } catch { /* the session list still answers */ }
-        return { sessions, autoStart: plugin?.autoStart ?? null };
+        return { sessions };
       },
     },
     post(/^\/api\/identity$/, ({ body }) => engine.setName(field(body, 'name'))),

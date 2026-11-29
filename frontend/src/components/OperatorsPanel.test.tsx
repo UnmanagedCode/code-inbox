@@ -9,14 +9,14 @@ const inbox: Inbox = { id: 'i'.repeat(32), kind: 'personal', name: 'bob', owner:
 const stateWith = (notify: Partial<NotifyView> = {}) => ({
   identity: { fp: 'a'.repeat(64) },
   inboxes: [inbox],
-  notify: { operators: [], assignments: {}, defaultOperator: null, autoStart: null, ...notify },
+  notify: { operators: [], assignments: {}, defaultOperator: null, ...notify },
 }) as unknown as State;
 
 // Records every non-GET call; `refusal` answers the next one with a coded refusal.
 function stubFetch(refusal?: { status: number; code: string; error: string }) {
   const calls: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-    if (init.method === 'GET') return new Response(JSON.stringify({ sessions: [], autoStart: true }), { status: 200 });
+    if (init.method === 'GET') return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
     calls.push({ url, body: JSON.parse(String(init.body)) });
     if (refusal) return new Response(JSON.stringify({ code: refusal.code, error: refusal.error }), { status: refusal.status });
     return new Response(JSON.stringify({}), { status: 200 });

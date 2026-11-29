@@ -51,7 +51,7 @@ async function setup() {
   };
   const operator = async (name = 'alpha', startPrompt = START) => (await a.notifier.createOperator({ name, startPrompt })).operator;
   // Hits to the routes the delivery sequence uses, in order.
-  const sequence = () => cc.state.hits.filter((h) => !h.startsWith('GET ') && !h.includes('autostart'));
+  const sequence = () => cc.state.hits.filter((h) => !h.startsWith('GET '));
   // Bounded: a regression fails the test instead of hanging it.
   const waitFor = async (fn, what = 'condition') => {
     const deadline = Date.now() + 3000;

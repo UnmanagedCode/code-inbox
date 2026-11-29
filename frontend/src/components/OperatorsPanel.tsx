@@ -36,13 +36,12 @@ function EditForm({ op, busy, run, done }: { op: OperatorView; busy: boolean; ru
 // Operators are named conductor roles with a start prompt; each inbox routes to one (or to the default).
 export function OperatorsPanel({ state, refresh }: { state: State; refresh: () => void }) {
   const [sessions, setSessions] = useState<Session[] | null>(null);
-  const [autoStart, setAutoStart] = useState<boolean | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [startPrompt, setStartPrompt] = useState('');
   const load = useCallback(() => {
-    api.sessions().then((r) => { setSessions(r.sessions); setAutoStart(r.autoStart); setListError(null); }, (e) => setListError(describe(e)));
+    api.sessions().then((r) => { setSessions(r.sessions); setListError(null); }, (e) => setListError(describe(e)));
   }, []);
   usePoll(load, SESSIONS_POLL_MS, []);
   const { busy, error, run } = useAction(() => { refresh(); load(); });
@@ -51,7 +50,6 @@ export function OperatorsPanel({ state, refresh }: { state: State; refresh: () =
   return (
     <Panel title="Operators">
       <dl className="facts">
-        <dt>Auto-start</dt><dd>{autoStart === null ? 'unknown' : autoStart ? 'on' : 'off'}{notify.autoStart && !notify.autoStart.ok ? ` (enabling failed: ${notify.autoStart.code}: ${notify.autoStart.error})` : ''}</dd>
         <dt>Default operator</dt>
         <dd>
           <select aria-label="Default operator" disabled={busy} value={notify.defaultOperator ?? ''} onChange={(e) => void run(() => api.setDefaultOperator(operatorId(e.target.value)))}>
