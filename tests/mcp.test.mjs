@@ -11,7 +11,7 @@ import { TS_MAX, encodeRecord } from '../src/records.js';
 import { SHARE_ROOT } from '../src/transport/fileShare.js';
 import { MANIFEST, connectPersonal, makeInstall, makeNetwork, mcpCall, syncAll, tmpDir } from './helpers.mjs';
 
-const TOOLS = ['list_inboxes', 'read_messages', 'send_message'];
+const TOOLS = ['fetch_file', 'list_inboxes', 'read_messages', 'send_message'];
 
 async function pair() {
   const { shareDir, installs } = await makeNetwork(['alice', 'bob']);
@@ -237,4 +237,52 @@ test('send_message with a path stores a multi-chunk file byte-exact', async (t) 
   assert.equal(sent.file.size, content.length);
   assert.equal(sent.file.sha256, crypto.createHash('sha256').update(content).digest('hex'));
   assert.ok(fs.readFileSync(path.join(a.dataDir, 'files', 'blobs', sent.file.sha256)).equals(content));
+});
+
+// Invariant: fetch_file requests a file on demand and reports it; once held it gives the stored file's absolute
+// path (and only then), whose bytes are the file's; asking again only reports. The text view frames the peer-chosen
+// name and says the path is read-only.
+test('fetch_file fetches on demand and returns the read-only path once held', async (t) => {
+  const { a, b, inbox, close } = await filePair();
+  t.after(close);
+  const file = path.join(tmpDir(), 'report.bin');
+  const content = crypto.randomBytes(50_000);
+  fs.writeFileSync(file, content);
+  const sent = (await mcpCall(assert, a.mcp, 'send_message', { inbox, path: file }, 'json')).structured;
+  await a.engine.settleFiles();
+  await syncAll([a, b]);
+  const first = (await mcpCall(assert, b.mcp, 'fetch_file', { inbox, message: sent.id }, 'json')).structured;
+  assert.deepEqual([first.inbox, first.message, first.file, first.path], [inbox, sent.id, sent.file, null]);
+  assert.ok(['queued', 'fetching', 'held'].includes(first.state), first.state);
+  await b.engine.settleFiles();
+  const held = (await mcpCall(assert, b.mcp, 'fetch_file', { inbox, message: sent.id }, 'json')).structured;
+  assert.deepEqual([held.state, held.have, held.error], ['held', content.length, null]);
+  assert.ok(path.isAbsolute(held.path));
+  assert.ok(fs.readFileSync(held.path).equals(content));
+  const { text } = await mcpCall(assert, b.mcp, 'fetch_file', { inbox, message: sent.id });
+  const open = /<<<UNTRUSTED-([0-9a-f]{24})\n/.exec(text);
+  assert.ok(open, 'the name is framed');
+  assert.match(text.slice(open.index), new RegExp(`^<<<UNTRUSTED-${open[1]}\\nfile: report\\.bin \\(${content.length} bytes, sha256 [0-9a-f]{64}\\)\\nUNTRUSTED-${open[1]}>>>`));
+  assert.ok(text.includes(held.path) && /read-only/.test(text));
+  // The sender holds its own file: it reports held, and never fetches it.
+  assert.equal((await mcpCall(assert, a.mcp, 'fetch_file', { inbox, message: sent.id }, 'json')).structured.state, 'held');
+  // read_messages stays the manifest only.
+  const read = (await mcpCall(assert, b.mcp, 'read_messages', { inbox, after: 0, markRead: false }, 'json')).structured;
+  assert.deepEqual(read.messages[0].file, sent.file);
+});
+
+// Invariant: fetch_file refuses what has no file to fetch: an unknown inbox or message, a message without a file, and
+// an inbox this install does not belong to.
+test('fetch_file refuses INBOX_UNKNOWN, NOT_MEMBER, MESSAGE_UNKNOWN, FILE_NONE', async (t) => {
+  const { installs } = await makeNetwork(['alice', 'bob']);
+  const [a, b] = installs;
+  t.after(async () => { for (const x of installs) await x.close(); });
+  const { id: shared } = await a.engine.createSharedInbox('team');
+  const { id: msg } = await a.engine.sendMessage(shared, 'text only');
+  await syncAll(installs);
+  const code = async (x, args) => (await mcpCall(assert, x.mcp, 'fetch_file', args, 'json')).code;
+  assert.equal(await code(a, { inbox: 'e'.repeat(32), message: msg }), 'INBOX_UNKNOWN');
+  assert.equal(await code(b, { inbox: shared, message: msg }), 'NOT_MEMBER');
+  assert.equal(await code(a, { inbox: shared, message: '0'.repeat(32) }), 'MESSAGE_UNKNOWN');
+  assert.equal(await code(a, { inbox: shared, message: msg }), 'FILE_NONE');
 });

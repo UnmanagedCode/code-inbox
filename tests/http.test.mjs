@@ -361,8 +361,10 @@ test('POST api/inboxes/:id/files sends a file message; the row shows it held', a
   const r = await upload(port, `/api/inboxes/${inbox}/files?name=${encodeURIComponent('Q3 report+final.txt')}`, [buf.subarray(0, 5000), buf.subarray(5000)], { length: buf.length });
   assert.equal(r.status, 200);
   assert.deepEqual(r.json, { id: r.json.id, inbox, file: { name: 'Q3 report+final.txt', size: buf.length, sha256: fileSha(buf) } });
+  await a.engine.settleFiles();
+  await a.engine.sync(); // the share copy is published
   const rows = (await a.rest('GET', `/api/inboxes/${inbox}/messages`)).json.messages;
-  assert.deepEqual(rows.map((m) => [m.id, m.body, m.file]), [[r.json.id, '', { name: 'Q3 report+final.txt', size: buf.length, sha256: fileSha(buf), state: 'held', have: buf.length }]]);
+  assert.deepEqual(rows.map((m) => [m.id, m.body, m.file]), [[r.json.id, '', { name: 'Q3 report+final.txt', size: buf.length, sha256: fileSha(buf), state: 'held', have: buf.length, error: null, publish: null }]]);
   await close();
 });
 
@@ -442,3 +444,36 @@ async function waitUntil(cond, ms = 5000) {
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+
+// Invariant: the page requests a file (POST …/file/fetch), sees its row reach held, downloads it, and deletes it
+// (POST …/file/delete) back to none; both routes refuse what the engine refuses, and cross-site requests.
+test('POST …/file/fetch and …/file/delete drive a receiver\'s copy; refusals answer their codes', async () => {
+  const { a, b, inbox, port, close } = await filePair();
+  const buf = crypto.randomBytes(40_000);
+  const sent = await upload(port, `/api/inboxes/${inbox}/files?name=x.bin`, [buf], { length: buf.length });
+  await a.engine.settleFiles();
+  await syncAll([a, b]);
+  const base = `/api/inboxes/${inbox}/messages/${sent.json.id}/file`;
+  const first = await b.rest('POST', `${base}/fetch`, {});
+  assert.equal(first.status, 200);
+  assert.deepEqual(Object.keys(first.json).sort(), ['error', 'have', 'state']);
+  await b.engine.settleFiles();
+  const row = () => b.rest('GET', `/api/inboxes/${inbox}/messages`).then((r) => r.json.messages.find((m) => m.id === sent.json.id).file);
+  assert.deepEqual(await row(), { name: 'x.bin', size: buf.length, sha256: fileSha(buf), state: 'held', have: buf.length, error: null, publish: null });
+  const dl = await b.rest('GET', base);
+  assert.equal(dl.status, 200);
+  const del = await b.rest('POST', `${base}/delete`, {});
+  assert.deepEqual([del.status, del.json], [200, { state: 'none' }]);
+  assert.equal((await row()).state, 'none');
+  assert.deepEqual([(await b.rest('GET', base)).status], [404]);
+  const text = await a.engine.sendMessage(inbox, 'no file');
+  await syncAll([a, b]);
+  for (const action of ['fetch', 'delete']) {
+    const code = async (p) => { const r = await b.rest('POST', p, {}); return [r.status, r.json.code]; };
+    assert.deepEqual(await code(`/api/inboxes/${inbox}/messages/${text.id}/file/${action}`), [409, 'FILE_NONE']);
+    assert.deepEqual(await code(`/api/inboxes/${inbox}/messages/${'0'.repeat(32)}/file/${action}`), [404, 'MESSAGE_UNKNOWN']);
+    assert.deepEqual(await code(`/api/inboxes/${'f'.repeat(32)}/messages/${sent.json.id}/file/${action}`), [404, 'INBOX_UNKNOWN']);
+    assert.equal((await b.rest('POST', `${base}/${action}`, {}, { ...PAGE_HEADERS, 'sec-fetch-site': 'cross-site' })).status, 403);
+  }
+  await close();
+});

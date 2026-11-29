@@ -60,6 +60,14 @@ export const TEXT_VIEWS = {
   send_message({ id, inbox, file }) {
     return { text: `Sent message ${id} to inbox ${inbox}${file ? ` with ${fileLine(file)}` : ''}.` };
   },
+  // The file name is the sender's: it stays inside a frame, as in read_messages.
+  fetch_file({ inbox, message, file, state, have, error, path }) {
+    const nonce = frameNonce([file.name]);
+    const where = state === 'held'
+      ? `Held at ${path} (read-only: never write or delete there; copy it out to keep it, since it is deleted with its message).`
+      : `${have} of ${file.size} bytes held; state ${state}${error ? ` (${error})` : ''}. Call fetch_file again to follow it.`;
+    return { text: [`File of message ${message} in inbox ${inbox}:`, `<<<UNTRUSTED-${nonce}`, fileLine(file), `UNTRUSTED-${nonce}>>>`, where].join('\n') };
+  },
 };
 
 export function createMcp({ engine }) {
@@ -74,6 +82,7 @@ export function createMcp({ engine }) {
     },
     // With `path`: a file from this machine, with an optional body. Without: a text message.
     send_message: async (args) => (args.path !== undefined ? engine.sendFileFromPath(args.inbox, { path: args.path, body: args.body }) : engine.sendMessage(args.inbox, args.body)),
+    fetch_file: async (args) => engine.fetchFile(args.inbox, args.message),
   };
 
   // Never throws: every failure is an {error, code} answered with HTTP 200.

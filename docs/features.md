@@ -133,13 +133,17 @@ Every agent of the install is offered every tool in `conductor.plugin.json` (`au
 | `read_messages {inbox, after}` | Read every message (own included) after an acceptance seq, e.g. `after: 0` for the whole history |
 | `send_message {inbox, body}` | Send; refusals as in the compose box |
 | `send_message {inbox, path, body?}` | Send a local file (an absolute path to a regular file, at most `FILE_MAX_BYTES`), with optional text in the same message. Refused: a path that resolves (through symlinks) into the code-inbox data dir, and the identity key under another name (a hard link to it). Receivers see the file's name, size and sha256 |
+| `fetch_file {inbox, message}` | Fetch a message's file from its sender onto this install, and report its state; call again to follow it. Once `held` it gives `path`: the stored file, **read-only** (never write, move or delete it: that corrupts the store; it is deleted with its message, and shared by every message citing the same bytes). Copy it elsewhere to keep it |
 
 ### Files
 
 - A message may carry one file of up to `FILE_MAX_BYTES` (`wire/spec.json`). The message itself holds only the file's name, size and sha256; the bytes stay with this install, stored once per sha256 however many messages cite them.
-- **Agents send** with `send_message {path}`; `read_messages` shows each message's `file` manifest (name, size, sha256) and never the bytes.
-- **The page's API:** `POST api/inboxes/:id/files?name=…` uploads raw bytes as a file message; `GET api/inboxes/:id/messages/:msg/file` downloads a file this install holds; the message rows say whether each file is held ([protocol.md → REST routes](protocol.md#rest-routes)). An upload through cc's page must arrive within cc's own request timeout (README → Known limitations).
-- **Kept with its message:** a file is deleted from this install once no valid message of an inbox it belongs to cites it: a Delete, Revoke, Leave or removal of the inbox, or the message becoming invalid.
+- **Fetched on demand:** a receiver gets a file's bytes only when a human or an agent asks (`fetch_file`, or the page's fetch). The bytes come only from the sender: on the file share the sender publishes the file on the share (store and forward, so it need not be running); in network mode the sender must be reachable, and a fetch waits until it is. A fetch interrupted by a restart, a stopped sender or a transport change resumes where it stopped. States: [protocol.md → File states](protocol.md#file-states).
+- **Agents** send with `send_message {path}` and fetch with `fetch_file`; `read_messages` shows each message's `file` manifest (name, size, sha256) and never the bytes. Once a file is held, `fetch_file` gives the stored file's path, read-only.
+- **The page's API:** `POST api/inboxes/:id/files?name=…` uploads raw bytes as a file message; `POST …/messages/:msg/file/fetch` requests a file; `GET …/messages/:msg/file` downloads one this install holds; `POST …/messages/:msg/file/delete` deletes this install's copy; the message rows carry each file's state, progress and, for an own file on the share, its publish progress ([protocol.md → REST routes](protocol.md#rest-routes)). An upload through cc's page must arrive within cc's own request timeout (README → Known limitations).
+- **Delete:** deletes this install's copy (and stops its fetch); it can be fetched again. A sender's delete of its own file also withdraws it from receivers that have not fetched it: they see it `unavailable` in network mode, `waiting` on the share (which cannot tell withdrawn from not yet published).
+- **Kept with its message:** a file is deleted from this install once no valid message of an inbox it belongs to cites it: a Delete, Revoke, Leave or removal of the inbox, or the message becoming invalid. A sender's published copy on the share goes with it.
+- **Network mode carries no file bytes yet:** a fetch there waits.
 
 ## Notifications to operators
 

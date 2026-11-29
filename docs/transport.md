@@ -1,12 +1,14 @@
 # Transports
 
-The engine talks to the network only through the `Transport` interface (`src/transport/index.js`). A transport moves opaque record bytes along routes; it is never trusted with authenticity: the engine verifies, binds and authorizes every record it hands over.
+The engine talks to the network only through the `Transport` interface (`src/transport/index.js`). A transport moves opaque record bytes along routes, and the bytes of files messages carry; it is never trusted with authenticity: the engine verifies, binds and authorizes every record it hands over, and the file store (`src/files.js`) verifies every file's sha256.
 
 ## Interface
 
 ```js
 /** Route    = {kind:'directory'} | {kind:'mailbox', fp} | {kind:'inbox', id}
  *  Incoming = {route, writer, bytes}   // writer: the fingerprint the transport attributes the record to
+ *  Offer    = {route, msg, sha256, size, path}          // an own held file of a valid message; path: its local blob
+ *  FileRequest = {route, from, msg, sha256, size, offset}  // from: the message's signer, the only source
  *  Sink     = { record(i: Incoming): Promise<{retry: boolean}>, announce(bytes): void, peerOnline(fp): void }
  *  Transport {
  *    capabilities: { directory: boolean, push: boolean, pull: boolean }
@@ -16,6 +18,9 @@ The engine talks to the network only through the `Transport` interface (`src/tra
  *    send(bytes, {route, to: fp[]}): Promise<{delivered: fp[], pending: fp[]}>
  *    sync(): Promise<void>                 // pull now / ask online peers to catch up
  *    stop(): Promise<void>
+ *    setOffers(offers: Offer[]): void      // the full set of own files to make fetchable (declarative; only stores)
+ *    fetchFile(req: FileRequest): AsyncIterable<bytes>   // throws FILE_WAITING or FILE_ABSENT
+ *    publishing(): {[sha256]: {have, size, error}}       // own offers not yet fully published
  *    stats?(): object                      // network mode only: diagnostics, read by the engine for display
  *  } */
 ```
@@ -28,6 +33,10 @@ The engine talks to the network only through the `Transport` interface (`src/tra
 - `writer` is what route binding compares with `payload.signer`: the writer subdir on the file share; in network mode the frame's `from`, an identity the remote endpoint proved on that session, directly or in the handshake tunneled through a hub stream (never the hub's word).
 - `announce(bytes)` takes a **hub-relayed announce**: no proven session carried it, so the engine accepts it as an announce only, with writer = its own signer, into its memory directory only (the same narrow exception as a card import).
 - `setAnnounce(bytes)` is called before `start` and on every **Announce**. A network transport presents it on every session and to every hub; the file share ignores it (the engine writes the announce file).
+- **Files.** `setOffers` gets the whole set of this install's own held files (`src/files.js` pushes it whenever it changes and on every start); it runs under the engine lock, so it only stores and schedules. An offer that leaves the set is **withdrawn**: never served again.
+  - `fetchFile` yields the bytes of `sha256` from `from`, the message's signer and the only source, starting at `offset` (a resume), in order. The caller pulls the next chunk only once the previous one is written to disk, and leaving the loop cancels. It throws `FILE_WAITING` when the source cannot be reached now or has not published the file yet (the engine retries: on `peerOnline(from)` and every `FILE_RETRY_MS`), and `FILE_ABSENT` when the source answered that it does not serve it (the engine shows `unavailable` until a human or agent fetches again).
+  - `publishing()` reports own offers not yet fully published by sha256 (`{have, size, error}`): the file share's copy; `{}` where nothing is copied.
+  - A transport never decodes a record or a file; the file store checks size and sha256.
 - `assertTransport` checks the shape of every transport the engine is given (`TRANSPORT_METHODS`).
 - `tests/transportContract.test.mjs` runs one contract against every implementation.
 
@@ -67,6 +76,9 @@ One transport at a time, set on the page (`POST api/share` or `POST api/network`
 | `send` | Atomic write under the route's dir in this install's own fingerprint subdir; every `to` is `delivered`. Before each write (`checkWritable`): the share's root `<dir>/SHARE_ROOT` must already exist, else the retryable `SHARE_UNAVAILABLE` and nothing is created; neither the share dir nor its root may resolve into or above the data dir (real paths, re-checked on every write), else `SHARE_UNSAFE`. The route and writer subdirs under the root are created as needed, after a check that their path stays inside the root (`SHARE_UNSAFE` otherwise) |
 | Reading | Scans the routes of interest every `SHARE_POLL_MS`; `sync()` scans once. Announce files go to the engine's memory directory, never its log. A route that leaves the interest is forgotten (its files handed over or awaiting a retry, by path prefix), so its next scan after it returns offers every file again |
 | `peerOnline` | Never fires |
+| `setOffers` | Store-and-forward: each own offer is copied to `files/<inboxId>/<selfFp>/<sha256>` on the share, through `.part-<sha256>` (appended from its current size, so a copy resumes where it stopped), fsynced, size-checked and renamed into place. Rounds run on their own serial chain, never under the engine lock: on every `setOffers`, on `sync()`, and every `pollMs` while anything is unpublished. Same write checks as `send` (`checkWritable`, `mkdirsInside`): `SHARE_UNAVAILABLE` holds every offer back with nothing created, `SHARE_UNSAFE` refuses a linked component. A withdrawn offer's file and `.part` are unlinked, only under `files/*/<selfFp>/` and only where every component is a real directory |
+| `publishing` | Each own offer from the moment it is offered until its copy is in place: `{have, size, error}` (`error`: the last failure's code, e.g. `SHARE_UNAVAILABLE`, retried) |
+| `fetchFile` | Reads another writer's `files/<inboxId>/<from>/<sha256>` from `offset` in `SHARE_FILE_CHUNK_BYTES` reads: every component a real directory, the file a regular file of exactly `size` bytes, opened without following links; anything else is `FILE_WAITING`. Never `FILE_ABSENT`: the share cannot tell withdrawn from not yet published, or from a sync client still writing it. The sender need not run: the share stores the file |
 
 Layout and filename rules: [protocol.md → Routes and the share layout](protocol.md#routes-and-the-share-layout).
 
@@ -179,8 +191,13 @@ The group of a shared inbox is a star around its owner: members connected only t
 - **Two self-certifying exceptions, announces only, into memory only:** a contact-card import (`engine.importCard`) and a hub-relayed announce (`sink.announce`). The writer is the announce's own signer; anything but an announce is refused.
 - **Least disclosure:** no *frame* asks about, or names, any identity other than the session's two proven parties. The *records* served on a shared inbox may be co-members' records, but only to a current member (`mayRead`), who already sees the member list. A session serves only records its proven `from` may read; pulls name only routes the peer could serve (`mayPull`); a denial carries no head.
 
+### Files (network mode)
+
+The endpoint has no file channel yet: `setOffers` keeps nothing, `publishing()` is `{}`, and every `fetchFile` throws `FILE_WAITING`. A fetch in network mode therefore waits (the request is kept, and retried on `peerOnline` and the timer).
+
 ### Known limitations
 
+- **Network mode carries no file bytes yet.** A file message arrives, but a fetch waits.
 - **Both ends must be online at once** (or the sender keeps the record in its outbox until the recipient reconnects), except a shared inbox's members, whose records the owner relays: a member only needs to reach the owner.
 - **A shared inbox depends on its owner.** The owner can withhold records (skip, delay, or serve some members and not others); it can never forge, alter or re-route one.
 - **Plaintext, loopback by default** (below).

@@ -37,10 +37,10 @@ test('every tool declares an outputSchema within cc\'s validated subset', () => 
   }
 });
 
-// Invariant: agents get exactly the three inbox tools; closing an inbox (Delete, Revoke, Leave) and every other
-// human-only operation is not one.
-test('the tool names are exactly list_inboxes, read_messages, send_message', () => {
-  assert.deepEqual(MANIFEST.mcp.tools.map((t) => t.name).sort(), ['list_inboxes', 'read_messages', 'send_message']);
+// Invariant: agents get exactly the inbox tools (list, read, send, fetch a file); closing an inbox (Delete, Revoke,
+// Leave), deleting a file and every other human-only operation is not one.
+test('the tool names are exactly fetch_file, list_inboxes, read_messages, send_message', () => {
+  assert.deepEqual(MANIFEST.mcp.tools.map((t) => t.name).sort(), ['fetch_file', 'list_inboxes', 'read_messages', 'send_message']);
 });
 
 // Invariant: every agent of the install may use the inboxes.

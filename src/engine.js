@@ -42,8 +42,8 @@ const defaultSchedule = (fn, ms) => {
 // (docs/transport.md).
 // `schedule(fn, ms)` → cancel drives the outbox retry timer (tests inject one).
 // `lookup` replaces the DNS lookup TCP and hub settings are checked with (tests). `fileMaxBytes` caps a sent file
-// below FILE_MAX_BYTES (tests).
-export function createEngine({ store, identity, makeTransport, now = Date.now, schedule = defaultSchedule, outboxRetryMs = OUTBOX_RETRY_MS, fileMaxBytes = FILE_MAX_BYTES, lookup, log = console }) {
+// below FILE_MAX_BYTES, and `fileRetryMs` sets how often a fetch waiting for its sender is retried (tests).
+export function createEngine({ store, identity, makeTransport, now = Date.now, schedule = defaultSchedule, outboxRetryMs = OUTBOX_RETRY_MS, fileMaxBytes = FILE_MAX_BYTES, fileRetryMs, lookup, log = console }) {
   const self = identity.fp;
   const events = new EventEmitter();
   const locked = (fn) => withLock(`engine:${store.dataDir}`, fn);
@@ -74,7 +74,9 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
   // shared inbox it owns, every record it accepted there (the owner relays its members' records).
   const serveLog = new Map();
   // The local file bytes (src/files.js); its retention follows the valid file messages of this install's inboxes.
-  const files = createFiles({ dataDir: store.dataDir, fileMessages: () => fileMessagesOf(index, self), maxBytes: fileMaxBytes, log });
+  const files = createFiles({
+    dataDir: store.dataDir, self, fileMessages: () => fileMessagesOf(index, self), maxBytes: fileMaxBytes, schedule, ...(fileRetryMs ? { retryMs: fileRetryMs } : {}), log,
+  });
 
   function noteReject(reason, detail, id) {
     rejected.count += 1;
@@ -572,8 +574,21 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     return { id: rec.id, seq: rec.seq, sender: person(p.signer, ids), ts: p.ts, body: p.body, file: p.file ?? null };
   }
 
-  // What this install holds of a message's file: `held` (its verified bytes) or `none`.
-  const fileStatus = (file) => (files.held(file.sha256) ? { state: 'held', have: file.size } : { state: 'none', have: 0 });
+  // A message as the file store sees it: {id, signer, route, file}.
+  const fileEntry = (rec) => ({ id: rec.id, signer: rec.payload.signer, route: rec.route, file: rec.payload.file });
+
+  // A message's file and what this install holds of it, for the fetch and delete answers: refused FILE_NONE when the
+  // message carries no file. `path` is the held blob's, else null.
+  function fileView(inbox, m) {
+    const e = fileEntry(m);
+    const st = files.status(e);
+    return { inbox, message: m.id, file: e.file, state: st.state, have: st.have, error: st.error, path: st.state === 'held' ? files.blobPath(e.file.sha256) : null };
+  }
+  const fileMessage = (inbox, msgId) => {
+    const m = myMessage(inbox, msgId);
+    if (!m.payload.file) refuse('FILE_NONE', 'that message carries no file');
+    return m;
+  };
 
   function inboxView(b, ids) {
     const cursor = cursors[b.id] ?? 0;
@@ -697,6 +712,8 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
           throw err;
         }
         await files.commit(tmp, sha256);
+        // The new own file is offered.
+        files.refresh();
         return { id, inbox, file };
       });
     } finally {
@@ -789,8 +806,9 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     // The cap on a sent file (FILE_MAX_BYTES unless a test set less).
     fileMaxBytes,
 
-    // Runs file retention now and resolves when it is done (tests; it otherwise follows every verdict by itself).
-    reconcileFiles: () => files.refresh(),
+    // Runs file retention (and the fetch queue) now and resolves once it ran and no fetch is running (tests; it
+    // otherwise follows every verdict by itself).
+    settleFiles: () => files.settle(),
 
     // One scan of the share (or a catch-up with online peers), plus an outbox re-send. Runs further rounds while
     // what it accepted widened the interest, so a single call follows an invite through to its inbox.
@@ -1079,10 +1097,28 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     // The held bytes of a message's file, for a download: {path, size, name}. Refused INBOX_UNKNOWN, NOT_MEMBER,
     // MESSAGE_UNKNOWN, FILE_NONE (the message has no file), FILE_NOT_HELD.
     fileFor(inbox, msgId) {
-      const { file } = myMessage(inbox, msgId).payload;
-      if (!file) refuse('FILE_NONE', 'that message carries no file');
+      const { file } = fileMessage(inbox, msgId).payload;
       if (!files.held(file.sha256)) refuse('FILE_NOT_HELD', 'this install does not hold that file');
       return { path: files.blobPath(file.sha256), size: file.size, name: file.name };
+    },
+
+    // Requests a message's file from its sender, on demand: idempotent, so asking again is how a caller polls; one
+    // that failed or was unavailable is tried again (one that waits is retried by itself). Fetching this install's own
+    // message only reports. Resolves {inbox, message, file, state, have, error, path} (path: the held blob, else
+    // null). Refused INBOX_UNKNOWN, NOT_MEMBER, MESSAGE_UNKNOWN, FILE_NONE.
+    async fetchFile(inbox, msgId) {
+      const m = fileMessage(inbox, msgId);
+      await files.fetch(fileEntry(m));
+      return fileView(inbox, fileMessage(inbox, msgId));
+    },
+
+    // The manual delete of a message's file on this install: its fetch, its partial and its bytes go (bytes are shared
+    // by every message citing the same sha256); this install's own file is withdrawn from receivers that have not
+    // fetched it. Resolves as fetchFile. Refused INBOX_UNKNOWN, NOT_MEMBER, MESSAGE_UNKNOWN, FILE_NONE.
+    removeFile(inbox, msgId) {
+      const m = fileMessage(inbox, msgId);
+      files.remove(fileEntry(m));
+      return fileView(inbox, m);
     },
 
     // Every valid message of an inbox this install belongs to, oldest first (the list the UI reads), each file with
@@ -1092,7 +1128,7 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
       const ids = dir().identities;
       return messagesOf(index, inbox).map((m) => {
         const v = messageView(m, ids);
-        return v.file ? { ...v, file: { ...v.file, ...fileStatus(v.file) } } : v;
+        return v.file ? { ...v, file: { ...v.file, ...files.status(fileEntry(m)) } } : v;
       });
     },
 
@@ -1170,7 +1206,7 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
         invites: { incoming: acts.incomingInvites.map(inviteView), outgoing: acts.outgoingInvites.map(inviteView) },
         joinRequests: { incoming: acts.incomingJoins.map(joinView), outgoing: acts.outgoingJoins.map(joinView) },
         inboxes: listInboxes(),
-        diagnostics: { rejected: rejected.count, recent: rejected.recent, hidden: invalidMessages(index), pending: index.pending.size, outbox: outbox.length },
+        diagnostics: { rejected: rejected.count, recent: rejected.recent, hidden: invalidMessages(index), pending: index.pending.size, outbox: outbox.length, files: files.counts() },
       };
     },
   };
@@ -1208,6 +1244,7 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
     outboxError = null;
     loggedCode = null;
     if (old) old.stop().catch((err) => log.warn(`code-inbox: stopping the previous transport failed: ${err.message}`));
+    files.detach();
     interestKey = '';
     refreshInterest();
     t.setAnnounce(ownAnnounce);
@@ -1218,9 +1255,12 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
           if (transport === t) ingestAnnounce(bytes).catch((err) => log.warn(`code-inbox: a relayed announce failed: ${err.message}`));
         },
         peerOnline: (fp) => {
-          if (transport === t) locked(() => flushOutbox(fp)).catch((err) => log.warn(`code-inbox: flushing the outbox failed: ${err.message}`));
+          if (transport !== t) return;
+          locked(() => flushOutbox(fp)).catch((err) => log.warn(`code-inbox: flushing the outbox failed: ${err.message}`));
+          files.peerOnline(fp);
         },
       });
+      if (transport === t) files.attach(t);
     } catch (err) {
       if (transport === t) transport = null;
       t.stop().catch(() => {});

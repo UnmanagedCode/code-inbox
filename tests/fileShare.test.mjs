@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { loadIdentity } from '../src/identity.js';
 import { encodeRecord } from '../src/records.js';
-import { FILE_RE, SHARE_ROOT, checkShareDirPath, checkStoredShareDir, createFileShare, validateShareDir } from '../src/transport/fileShare.js';
+import { FILE_RE, PART_PREFIX, SHARE_FILES_DIR, SHARE_FILE_CHUNK_BYTES, SHARE_ROOT, checkShareDirPath, checkStoredShareDir, createFileShare, validateShareDir } from '../src/transport/fileShare.js';
 import { makeInstall, makeNetwork, syncAll, tmpDir, tree } from './helpers.mjs';
 
 const TS = 1_700_000_000_000;
@@ -289,4 +291,148 @@ test('a route that leaves the interest is scanned afresh when it returns; a rout
   await t.sync();
   assert.deepEqual([count(directory), count(inbox)], [1, 2]);
   await t.stop();
+});
+
+// ---- files on the share ----
+
+const INBOX = '1'.repeat(32);
+const ROUTE = { kind: 'inbox', id: INBOX };
+const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+// A local blob and the offer of it.
+function offerOf(buf, msg = '2'.repeat(32)) {
+  const p = path.join(tmpDir(), 'blob');
+  fs.writeFileSync(p, buf);
+  return { route: ROUTE, msg, sha256: sha(buf), size: buf.length, path: p };
+}
+const filesDir = (root, fp) => path.join(root, SHARE_FILES_DIR, INBOX, fp);
+async function collect(iterable) {
+  const parts = [];
+  for await (const c of iterable) parts.push(Buffer.from(c));
+  return Buffer.concat(parts);
+}
+
+// Invariant: an own offer is copied to files/<inbox>/<selfFp>/<sha256>, resuming an interrupted copy from its .part
+// (the bytes already there are kept, not copied again), and served to a reader from any offset.
+test('an offer is published under the own subdir, resuming its .part, and fetched from any offset', async () => {
+  const { me, t, root } = await recordingShare();
+  const buf = crypto.randomBytes(3 * SHARE_FILE_CHUNK_BYTES + 5);
+  const o = offerOf(buf);
+  fs.mkdirSync(filesDir(root, me.fp), { recursive: true });
+  // A copy stopped after 1000 bytes, which differ from the source: kept as they are.
+  fs.writeFileSync(path.join(filesDir(root, me.fp), `${PART_PREFIX}${o.sha256}`), Buffer.alloc(1000, 0x55));
+  assert.deepEqual(Object.keys(t.publishing()), []);
+  t.setOffers([o]);
+  assert.deepEqual(t.publishing(), { [o.sha256]: { have: 0, size: buf.length, error: null } }, 'unpublished from the moment it is offered');
+  await t.sync();
+  assert.deepEqual(t.publishing(), {});
+  assert.deepEqual(fs.readdirSync(filesDir(root, me.fp)), [o.sha256]);
+  const published = fs.readFileSync(path.join(filesDir(root, me.fp), o.sha256));
+  assert.ok(published.subarray(0, 1000).equals(Buffer.alloc(1000, 0x55)), 'the copy resumed from the .part');
+  assert.ok(published.subarray(1000).equals(buf.subarray(1000)));
+  // A clean publish is served whole and from an offset.
+  fs.rmSync(path.join(filesDir(root, me.fp), o.sha256));
+  t.setOffers([]);
+  await t.sync();
+  t.setOffers([o]);
+  await t.sync();
+  const req = (offset) => t.fetchFile({ route: ROUTE, from: me.fp, msg: o.msg, sha256: o.sha256, size: o.size, offset });
+  assert.ok((await collect(req(0))).equals(buf));
+  assert.ok((await collect(req(SHARE_FILE_CHUNK_BYTES + 3))).equals(buf.subarray(SHARE_FILE_CHUNK_BYTES + 3)));
+  await t.stop();
+});
+
+// Invariant: while the share's root is missing (a mount not up) nothing is published or created, publishing() says
+// SHARE_UNAVAILABLE, and the copy completes once the root is back.
+test('publishing waits while the share is unmounted, and completes once it is back', async () => {
+  const { me, shareDir, t, root } = await recordingShare();
+  const o = offerOf(crypto.randomBytes(5000));
+  const away = `${shareDir}-away`;
+  fs.renameSync(path.join(shareDir, 'code-inbox'), away);
+  t.setOffers([o]);
+  await t.sync();
+  assert.deepEqual(t.publishing(), { [o.sha256]: { have: 0, size: 5000, error: 'SHARE_UNAVAILABLE' } });
+  assert.equal(fs.existsSync(path.join(shareDir, 'code-inbox')), false, 'nothing is created under the mount point');
+  fs.renameSync(away, path.join(shareDir, 'code-inbox'));
+  await t.sync();
+  assert.deepEqual(t.publishing(), {});
+  assert.ok(fs.readFileSync(path.join(filesDir(root, me.fp), o.sha256)).equals(fs.readFileSync(o.path)));
+  await t.stop();
+});
+
+// Invariant: a withdrawn offer is unlinked (its file and any .part), only under the own subdir: another writer's
+// files are never touched.
+test('a withdrawn offer is unlinked from the own subdir only', async () => {
+  const { me, t, root } = await recordingShare();
+  const keep = offerOf(Buffer.from('keep'), '3'.repeat(32));
+  const drop = offerOf(Buffer.from('drop'), '4'.repeat(32));
+  t.setOffers([keep, drop]);
+  await t.sync();
+  const other = 'e'.repeat(64);
+  fs.mkdirSync(filesDir(root, other), { recursive: true });
+  fs.writeFileSync(path.join(filesDir(root, other), drop.sha256), 'drop');
+  fs.writeFileSync(path.join(filesDir(root, me.fp), `${PART_PREFIX}${'9'.repeat(64)}`), 'half');
+  t.setOffers([keep]);
+  await t.sync();
+  assert.deepEqual(fs.readdirSync(filesDir(root, me.fp)), [keep.sha256]);
+  assert.deepEqual(fs.readdirSync(filesDir(root, other)), [drop.sha256]);
+  await t.stop();
+});
+
+// Invariant: a publish never writes through a link: an own files subdir replaced by a symlink is refused
+// SHARE_UNSAFE and nothing appears where it points.
+test('a symlinked own files subdir is refused SHARE_UNSAFE and nothing is written through it', async () => {
+  const { me, t, root } = await recordingShare();
+  const elsewhere = tmpDir();
+  fs.mkdirSync(path.dirname(filesDir(root, me.fp)), { recursive: true });
+  fs.symlinkSync(elsewhere, filesDir(root, me.fp));
+  const o = offerOf(Buffer.from('secret'));
+  t.setOffers([o]);
+  await t.sync();
+  assert.equal(t.publishing()[o.sha256].error, 'SHARE_UNSAFE');
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+  await t.stop();
+});
+
+// Invariant: a reader takes only a regular file of exactly the manifest's size in a real writer directory, never
+// through a link; anything else waits (FILE_WAITING), and the share never answers FILE_ABSENT.
+test('a reader skips symlinked files and dirs and wrong-size files: FILE_WAITING', async () => {
+  const { t, root } = await recordingShare();
+  const writer = 'd'.repeat(64);
+  const buf = Buffer.from('the real bytes');
+  const req = (sha256, from = writer, size = buf.length) => collect(t.fetchFile({ route: ROUTE, from, msg: '5'.repeat(32), sha256, size, offset: 0 }));
+  await assert.rejects(req(sha(buf)), { code: 'FILE_WAITING' }, 'nothing there');
+  fs.mkdirSync(filesDir(root, writer), { recursive: true });
+  const target = path.join(tmpDir(), 'target');
+  fs.writeFileSync(target, buf);
+  fs.symlinkSync(target, path.join(filesDir(root, writer), sha(buf)));
+  await assert.rejects(req(sha(buf)), { code: 'FILE_WAITING' }, 'a symlinked file');
+  fs.rmSync(path.join(filesDir(root, writer), sha(buf)));
+  fs.writeFileSync(path.join(filesDir(root, writer), sha(buf)), buf.subarray(0, 5));
+  await assert.rejects(req(sha(buf)), { code: 'FILE_WAITING' }, 'a file still being written');
+  const linked = 'c'.repeat(64);
+  fs.symlinkSync(filesDir(root, writer), filesDir(root, linked));
+  fs.writeFileSync(path.join(filesDir(root, writer), sha(buf)), buf);
+  await assert.rejects(req(sha(buf), linked), { code: 'FILE_WAITING' }, 'a symlinked writer dir');
+  assert.ok((await req(sha(buf))).equals(buf));
+  await t.stop();
+});
+
+// Invariant (store and forward): a file published on the share is fetched while its sender is stopped.
+test('a published file is fetched while its sender is stopped', async (t) => {
+  const { installs: [a, b] } = await makeNetwork(['alice', 'bob']);
+  t.after(async () => { await b.close(); });
+  const { id, inbox } = await a.engine.invite(b.fp);
+  await syncAll([a, b]);
+  await b.engine.respondInvite(id, true);
+  await syncAll([a, b]);
+  const buf = crypto.randomBytes(20_000);
+  const sent = await a.engine.sendFile(inbox, { source: Readable.from([buf]), name: 'x.bin' });
+  await a.engine.settleFiles();
+  await syncAll([a, b]);
+  await a.close();
+  await b.engine.fetchFile(inbox, sent.id);
+  await b.engine.settleFiles();
+  const got = await b.engine.fetchFile(inbox, sent.id);
+  assert.equal(got.state, 'held');
+  assert.ok(fs.readFileSync(got.path).equals(buf));
 });

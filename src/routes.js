@@ -100,6 +100,11 @@ export function buildRoutes({ engine, notifier, cc, mcp }) {
     post(new RegExp(`^/api/operators/${id}/delete$`), ({ params }) => notifier.deleteOperator(params[0])),
     post(new RegExp(`^/api/inboxes/${id}/operator$`), ({ params, body }) => notifier.assignInbox(params[0], field(body, 'operatorId'))),
     post(/^\/api\/default-operator$/, ({ body }) => notifier.setDefaultOperator(field(body, 'operatorId'))),
+    post(new RegExp(`^/api/inboxes/${id}/messages/${id}/file/fetch$`), async ({ params }) => {
+      const { state, have, error } = await engine.fetchFile(params[0], params[1]);
+      return { state, have, error };
+    }),
+    post(new RegExp(`^/api/inboxes/${id}/messages/${id}/file/delete$`), ({ params }) => ({ state: engine.removeFile(params[0], params[1]).state })),
     post(/^\/api\/mcp$/, ({ body }) => mcp.handle(body)),
   ];
 }
