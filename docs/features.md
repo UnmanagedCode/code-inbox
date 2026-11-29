@@ -119,7 +119,7 @@ Counts since the backend started: rejected records and their most recent reasons
 
 ## Agent tools
 
-Every agent of the install is offered all three (`audience: "all"`). Bodies are untrusted third-party content: the json format carries a `notice` and `untrusted: true` on every message; the text format opens with the notice and frames each body (see [protocol.md → MCP tools](protocol.md#mcp-tools)).
+Every agent of the install is offered every tool in `conductor.plugin.json` (`audience: "all"`). Bodies and file names are untrusted third-party content: the json format carries a `notice` and `untrusted: true` on every message; the text format opens with the notice and frames each body, with its file line (see [protocol.md → MCP tools](protocol.md#mcp-tools)).
 
 | Tool | Use |
 |---|---|
@@ -127,6 +127,14 @@ Every agent of the install is offered all three (`audience: "all"`). Bodies are 
 | `read_messages {inbox}` | Read unread mail from others and advance the read cursor (`markRead: false` leaves it) |
 | `read_messages {inbox, after}` | Read every message (own included) after an acceptance seq, e.g. `after: 0` for the whole history |
 | `send_message {inbox, body}` | Send; refusals as in the compose box |
+| `send_message {inbox, path, body?}` | Send a local file (an absolute path to a regular file, at most `FILE_MAX_BYTES`), with optional text in the same message. Nothing inside the code-inbox data dir can be sent. Receivers see the file's name, size and sha256 |
+
+### Files
+
+- A message may carry one file of up to `FILE_MAX_BYTES` (`wire/spec.json`). The message itself holds only the file's name, size and sha256; the bytes stay with this install, stored once per sha256 however many messages cite them.
+- **Agents send** with `send_message {path}`; `read_messages` shows each message's `file` manifest (name, size, sha256) and never the bytes.
+- **The page's API:** `POST api/inboxes/:id/files?name=…` uploads raw bytes as a file message; `GET api/inboxes/:id/messages/:msg/file` downloads a file this install holds; the message rows say whether each file is held ([protocol.md → REST routes](protocol.md#rest-routes)). An upload through cc's page must arrive within cc's own request timeout (README → Known limitations).
+- **Kept with its message:** a file is deleted from this install once no valid message of an inbox it belongs to cites it: a Delete, Revoke, Leave or removal of the inbox, or the message becoming invalid.
 
 ## Notifications to a conductor
 

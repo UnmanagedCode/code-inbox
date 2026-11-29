@@ -3,6 +3,10 @@
     "RECORD_MAX_BYTES": 32768,
     "ANNOUNCE_MAX_BYTES": 1024,
     "BODY_MAX_BYTES": 16384,
+    "FILE_MAX_BYTES": 1073741824,
+    "FILE_NAME_MAX_BYTES": 255,
+    "FILE_NAME_RE": "^(?!\\.{1,2}$)[^\\u0000-\\u001f\\u007f/\\\\]+$",
+    "SHA256_RE": "^[0-9a-f]{64}$",
     "TS_MAX": 8640000000000000,
     "DOMAIN": "code-inbox/v1\u0000",
     "ENVELOPE_VERSION": 1,
@@ -19,7 +23,7 @@
       "join-request": { "fields": { "to": "fp", "inbox": "id" } },
       "join-response": { "fields": { "to": "fp", "request": "id", "inbox": "id", "accept": "false" } },
       "member": { "fields": { "inbox": "id", "seq": { "int": 1 }, "op": { "oneOf": ["add", "remove"] }, "member": "fp", "keepHead": "idOrNull" }, "optional": ["keepHead"] },
-      "msg": { "fields": { "inbox": "id", "body": "body", "epoch": { "int": 0 }, "prev": "idOrNull" }, "optional": ["epoch", "prev"] },
+      "msg": { "fields": { "inbox": "id", "body": "text", "file": "file", "epoch": { "int": 0 }, "prev": "idOrNull" }, "optional": ["file", "epoch", "prev"] },
       "inbox-delete": { "fields": { "kind": { "oneOf": ["personal", "shared"] }, "inbox": "id", "nonce": "id", "to": "fp", "invite": "id" }, "optional": ["to", "invite"] },
       "inbox-leave": { "fields": { "to": "fp", "inbox": "id", "epoch": { "int": 0 } } }
     }

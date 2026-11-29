@@ -388,6 +388,18 @@ export function sharedInboxes(index) {
 // Valid messages of an inbox, in acceptance order.
 export const messagesOf = (index, inboxId) => (index.msgs.get(inboxId) ?? []).filter((r) => isValidMessage(index, r));
 
+// Every valid message that carries a file, in the inboxes `self` belongs to now: [{id, route, signer, file}].
+// Exactly the files this install keeps (src/files.js retention).
+export function fileMessagesOf(index, self) {
+  const out = [];
+  for (const b of inboxesOf(index, self)) {
+    for (const m of messagesOf(index, b.id)) {
+      if (m.payload.file) out.push({ id: m.id, route: m.route, signer: m.payload.signer, file: m.payload.file });
+    }
+  }
+  return out;
+}
+
 // Accepted messages that are no longer valid: [{id, inbox, signer, reason}].
 export function invalidMessages(index) {
   const out = [];

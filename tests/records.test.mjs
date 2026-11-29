@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadIdentity } from '../src/identity.js';
 import {
-  ANNOUNCE_MAX_BYTES, BODY_MAX_BYTES, CARD_PREFIX, RECORD_MAX_BYTES, TS_MAX, decodeCard, decodeRecord, encodeCard, encodeRecord, newNonce, personalInboxId, recordId, routeFor, sharedInboxId,
+  ANNOUNCE_MAX_BYTES, BODY_MAX_BYTES, CARD_PREFIX, FILE_NAME_MAX_BYTES, RECORD_MAX_BYTES, TS_MAX, decodeCard, decodeRecord, encodeCard, encodeRecord, newNonce, personalInboxId, recordId, routeFor, sharedInboxId,
 } from '../src/records.js';
 import { tmpDir } from './helpers.mjs';
 
@@ -239,6 +239,30 @@ test('encodeRecord refuses a record over RECORD_MAX_BYTES: RECORD_TOO_LARGE', ()
   const inbox = 'a'.repeat(32);
   const body = '\u0001'.repeat(BODY_MAX_BYTES); // within BODY_MAX_BYTES, but six bytes each once escaped
   assert.throws(() => encodeRecord(alice, { type: 'msg', signer: alice.fp, ts: TS, inbox, body }), { code: 'RECORD_TOO_LARGE' });
+});
+
+// Invariant: a message carries a file manifest {name, size, sha256} and nothing else in it; with a file its body may be
+// empty, without one it may not.
+test('a msg with a file manifest round-trips; an empty body needs a file; the manifest is closed', () => {
+  const inbox = 'a'.repeat(32);
+  const file = { name: 'report.pdf', size: 1024, sha256: 'c'.repeat(64) };
+  const msg = (o) => ({ type: 'msg', signer: alice.fp, ts: TS, inbox, body: '', ...o });
+  const { bytes, payload } = encodeRecord(alice, msg({ file }));
+  assert.deepEqual(decodeRecord(bytes).payload.file, file);
+  assert.deepEqual(decodeRecord(bytes).payload, payload);
+  assert.equal(decodeRecord(encodeRecord(alice, msg({ file, epoch: 0, prev: null })).bytes).ok, true, 'shared too');
+  assert.equal(reason(forge(alice, msg({}))), 'BAD_PAYLOAD', 'an empty body without a file');
+  assert.throws(() => encodeRecord(alice, msg({})), /BAD_PAYLOAD/);
+  assert.equal(reason(forge(alice, msg({ file: { ...file, mime: 'x' } }))), 'BAD_PAYLOAD');
+  assert.equal(reason(forge(alice, msg({ file: { ...file, name: 'a/b' } }))), 'BAD_PAYLOAD');
+});
+
+// Invariant: the largest manifest and the largest body still fit one record together, so a file never pushes a send
+// that fits BODY_MAX_BYTES over RECORD_MAX_BYTES.
+test('a file manifest with the longest name fits beside a body of BODY_MAX_BYTES', () => {
+  const file = { name: 'é'.repeat(FILE_NAME_MAX_BYTES / 2 | 0), size: 1, sha256: 'c'.repeat(64) };
+  const { bytes } = encodeRecord(alice, { type: 'msg', signer: alice.fp, ts: TS, inbox: 'a'.repeat(32), body: 'b'.repeat(BODY_MAX_BYTES), file, epoch: 0, prev: 'd'.repeat(32) });
+  assert.ok(bytes.length <= RECORD_MAX_BYTES);
 });
 
 // Invariant: a contact card carries exactly a record's bytes, and nothing else parses as one.

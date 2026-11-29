@@ -9,6 +9,7 @@ from code_inbox_hub import wire
 from code_inbox_hub.addr import HubInvalid, is_host, is_loopback_host, validate_hub_listen
 from code_inbox_hub.frames import FrameError, Decoder, encode_frame, parse_hub_frame
 from code_inbox_hub.handshake import proof_bytes, verify_proofs
+from code_inbox_hub import records
 from code_inbox_hub.records import decode_announce
 
 VECTORS = Path(__file__).resolve().parents[2] / 'wire' / 'vectors'
@@ -88,6 +89,18 @@ class RecordVectors(unittest.TestCase):
         for c in vector('records')['records']:
             raw = bytes.fromhex(c['repeat']['hex']) * c['repeat']['n'] if 'repeat' in c else bytes.fromhex(c['hex'])
             self.assertEqual(decode_announce(raw) is not None, c['announce'], c['name'])
+
+    def test_record_field_kinds_reproduce_the_kind_vectors(self):
+        """Each kind the spec's record types use reads a value as Node's kind does (records.py builds them all)."""
+        cases = vector('kinds')['kinds']
+        self.assertEqual(sorted({c['kind'] for c in cases}), ['file', 'text'])
+        for c in cases:
+            self.assertEqual(records._KINDS[c['kind']](c['value']), c['ok'], f"{c['kind']}: {c['name']}")
+
+    def test_file_constants_are_the_specs(self):
+        r = wire.WIRE['records']
+        self.assertEqual((records.FILE_MAX_BYTES, records.FILE_NAME_MAX_BYTES), (r['FILE_MAX_BYTES'], r['FILE_NAME_MAX_BYTES']))
+        self.assertNotIn('body', records._KINDS)
 
 
 class ProofVectors(unittest.TestCase):

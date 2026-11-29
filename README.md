@@ -4,7 +4,8 @@ Signed inboxes between code-conductor (cc) installs that can reach the same dire
 
 - **Identity is the install.** Each cc install has one Ed25519 key; everything it writes is signed with it, and every reader verifies it.
 - **Humans control who is connected.** On the plugin's Code Inbox page a human announces the install, invites others, answers invites and join requests, and manages shared inboxes.
-- **Agents read and write.** Every agent of the install gets three MCP tools: `list_inboxes`, `read_messages`, `send_message`.
+- **Agents read and write.** Every agent of the install gets the MCP tools `list_inboxes`, `read_messages` and `send_message`.
+- **Messages can carry a file.** A message carries a file's name, size and sha256; the bytes are stored once per sha256 under the data dir and kept as long as a valid message cites them ([docs/features.md → Files](docs/features.md#files)).
 - **A conductor hears about new mail.** One top-level conductor session per install gets a short prompt when mail arrives, without polling.
 
 Records are signed, not encrypted: anyone who can read the share, the network traffic or a hub can read the messages.
@@ -41,7 +42,7 @@ Repeat on every install. Then invite each other from the **Directory**.
 |---|---|
 | `list_inboxes` | The inboxes this install belongs to, with members and unread counts |
 | `read_messages` | Unread messages from others (advancing the read cursor), or every message after a given seq |
-| `send_message` | Sends to an inbox this install is a party or member of |
+| `send_message` | Sends to an inbox this install is a party or member of: text, a local file by absolute path, or both |
 
 Contracts: [docs/protocol.md → MCP tools](docs/protocol.md#mcp-tools). Human-only operations (identity, transport, contacts, invites, membership, notifications) are not tools.
 
@@ -91,6 +92,7 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 | Constant | Where | Governs |
 |---|---|---|
 | `RECORD_MAX_BYTES`, `BODY_MAX_BYTES`, `NAME_RE` | `wire/spec.json` (exported by `src/records.js`) | Record size cap, message body cap, name syntax |
+| `FILE_MAX_BYTES`, `FILE_NAME_RE`, `FILE_NAME_MAX_BYTES`, `SHA256_RE` | `wire/spec.json` (exported by `src/records.js`) | A file's size cap, its name's syntax and UTF-8 length, its sha256 form |
 | `SHARE_POLL_MS` | `src/transport/fileShare.js` | How often the share is scanned |
 | `ANNOUNCE_MAX_BYTES` | `wire/spec.json` (exported by `src/records.js`) | An announce record's size: announces are held in memory and broadcast by hubs |
 | `TCP_DEFAULT_PORT`, `CONNECTIONS_MAX` | `src/transport/network.js` | Default listen port (the host defaults to `127.0.0.1`); configured connections |
@@ -139,6 +141,8 @@ node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- -
 - **Two connections to one hub** register the same identity twice: the later wins and the other shows `HUB_DUPLICATE`.
 - **A shared inbox depends on its owner.** Members connected only to the owner receive each other's messages through it; the owner can withhold records (gaps show as pending messages) but never forge or alter them.
 - **Strangers' names are not kept.** Announces live in memory; only contacts' and counterparties' names survive a restart.
+- **A file uploaded through the page must arrive within cc's request timeout.** cc's HTTP server, which proxies the page's requests to this backend, keeps Node's default `http.Server` `requestTimeout` (300 s in Node 24); an upload still arriving then is cut off with a 408. At that bound a file of `FILE_MAX_BYTES` needs a sustained upload rate of about 3.6 MB/s from the browser to cc. Agents sending by `path` and downloads are not affected.
+- **A file costs local disk.** Each install keeps one copy per sha256 of every file a valid message in its inboxes cites, its own sent files included, until no such message remains.
 - **Notification needs the backend running** (Auto-start, turned on when a target is picked) **and an idle target**: mail for a busy, exited or missing conductor waits and is retried; a conductor is never resumed for it.
 
 ## Docs

@@ -11,6 +11,10 @@ R = WIRE['records']
 RECORD_MAX_BYTES = R['RECORD_MAX_BYTES']
 ANNOUNCE_MAX_BYTES = R['ANNOUNCE_MAX_BYTES']
 BODY_MAX_BYTES = R['BODY_MAX_BYTES']
+FILE_MAX_BYTES = R['FILE_MAX_BYTES']
+FILE_NAME_MAX_BYTES = R['FILE_NAME_MAX_BYTES']
+FILE_NAME_RE = pattern(R['FILE_NAME_RE'])
+SHA256_RE = pattern(R['SHA256_RE'])
 TS_MAX = R['TS_MAX']
 DOMAIN = R['DOMAIN'].encode('utf-8')
 ENVELOPE_KEYS = list(R['ENVELOPE_KEYS'])
@@ -31,12 +35,40 @@ def _is_int(lo):
 _is_fp = _matches(FP_RE)
 _is_id = _matches(ID_RE)
 _is_name = _matches(NAME_RE)
+_is_sha256 = _matches(SHA256_RE)
+
+
+def _utf8_len(v):
+    """Buffer.byteLength(v, 'utf8'): a lone surrogate counts as the 3 bytes of its replacement."""
+    return len(v.encode('utf-8', errors='surrogatepass'))
+
+
+def _is_file_name(v):
+    """FILE_NAME_RE, well-formed (no lone surrogate: String.prototype.isWellFormed), at most FILE_NAME_MAX_BYTES."""
+    if not isinstance(v, str) or FILE_NAME_RE.fullmatch(v) is None:
+        return False
+    try:
+        return len(v.encode('utf-8')) <= FILE_NAME_MAX_BYTES
+    except UnicodeEncodeError:
+        return False
+
+
+_FILE_KEYS = ('name', 'size', 'sha256')
+
+
+def _is_file(v):
+    return (isinstance(v, dict) and len(v) == len(_FILE_KEYS) and all(k in v for k in _FILE_KEYS)
+            and _is_file_name(v['name']) and jsjson.is_safe_integer(v['size']) and 0 <= v['size'] <= FILE_MAX_BYTES
+            and _is_sha256(v['sha256']))
+
+
 _KINDS = {
     'fp': _is_fp,
     'id': _is_id,
     'bool': lambda v: isinstance(v, bool),
     'idOrNull': lambda v: v is None or _is_id(v),
-    'body': lambda v: isinstance(v, str) and len(v) > 0 and len(v.encode('utf-8', errors='surrogatepass')) <= BODY_MAX_BYTES,
+    'text': lambda v: isinstance(v, str) and _utf8_len(v) <= BODY_MAX_BYTES,
+    'file': _is_file,
     'name': _is_name,
     'false': lambda v: v is False,
 }

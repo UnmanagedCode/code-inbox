@@ -12,6 +12,12 @@ export const RECORD_MAX_BYTES = R.RECORD_MAX_BYTES;
 // An announce's whole record: it is held in memory per identity and broadcast by hubs.
 export const ANNOUNCE_MAX_BYTES = R.ANNOUNCE_MAX_BYTES;
 export const BODY_MAX_BYTES = R.BODY_MAX_BYTES;
+// A file a message carries (its manifest, `msg.file`): its size cap, its name's syntax and UTF-8 length cap, and the
+// form of its sha256.
+export const FILE_MAX_BYTES = R.FILE_MAX_BYTES;
+export const FILE_NAME_MAX_BYTES = R.FILE_NAME_MAX_BYTES;
+export const FILE_NAME_RE = new RegExp(R.FILE_NAME_RE);
+export const SHA256_RE = new RegExp(R.SHA256_RE);
 export const NAME_RE = new RegExp(R.NAME_RE);
 export const FP_RE = new RegExp(R.FP_RE);
 // Record ids, inbox ids and nonces.
@@ -53,12 +59,22 @@ const isBool = (v) => typeof v === 'boolean';
 const isInt = (min) => (v) => Number.isSafeInteger(v) && v >= min;
 const oneOf = (...xs) => (v) => xs.includes(v);
 const isIdOrNull = (v) => v === null || isId(v);
-const isBody = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v, 'utf8') <= BODY_MAX_BYTES;
+const isText = (v) => typeof v === 'string' && Buffer.byteLength(v, 'utf8') <= BODY_MAX_BYTES;
+// A file name: FILE_NAME_RE, well-formed UTF-16 (no lone surrogate, so it has a UTF-8 form), and at most
+// FILE_NAME_MAX_BYTES of UTF-8.
+export const isFileName = (v) => typeof v === 'string' && FILE_NAME_RE.test(v) && v.isWellFormed() && Buffer.byteLength(v, 'utf8') <= FILE_NAME_MAX_BYTES;
+const FILE_KEYS = ['name', 'size', 'sha256'];
+const isFile = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
+  && Object.keys(v).length === FILE_KEYS.length && FILE_KEYS.every((k) => Object.hasOwn(v, k))
+  && isFileName(v.name) && Number.isSafeInteger(v.size) && v.size >= 0 && v.size <= FILE_MAX_BYTES
+  && typeof v.sha256 === 'string' && SHA256_RE.test(v.sha256);
 const isTs = (v) => isInt(0)(v) && v <= TS_MAX;
 const NAME = Symbol('name');
 
-// The field kinds wire/spec.json may use for a record field: a name, `{int: min}` or `{oneOf: [...]}`.
-const KINDS = { fp: isFp, id: isId, bool: isBool, idOrNull: isIdOrNull, body: isBody, name: NAME, false: (v) => v === false };
+// The field kinds wire/spec.json may use for a record field: a name, `{int: min}` or `{oneOf: [...]}`. Exported for
+// the shared kind vectors (wire/vectors/kinds.json).
+export const RECORD_FIELD_KINDS = Object.freeze({ fp: isFp, id: isId, bool: isBool, idOrNull: isIdOrNull, text: isText, file: isFile, name: NAME, false: (v) => v === false });
+const KINDS = RECORD_FIELD_KINDS;
 function fieldCheck(kind) {
   if (typeof kind === 'string' && Object.hasOwn(KINDS, kind)) return KINDS[kind];
   if (kind && typeof kind === 'object' && Number.isSafeInteger(kind.int)) return isInt(kind.int);
@@ -100,6 +116,7 @@ export function checkPayload(p) {
   if ('to' in p && p.to === p.signer) return bad('SELF_ADDRESSED', `${p.type} is addressed to its own signer`);
   if (p.type === 'member' && (p.op === 'remove') !== ('keepHead' in p)) return bad('BAD_PAYLOAD', 'keepHead belongs to a remove, and every remove has one');
   if (p.type === 'msg' && ('epoch' in p) !== ('prev' in p)) return bad('BAD_PAYLOAD', 'a shared message carries both epoch and prev; a personal one neither');
+  if (p.type === 'msg' && p.body === '' && !('file' in p)) return bad('BAD_PAYLOAD', 'a message without a file has a non-empty body');
   if (p.type === 'inbox-create' && sharedInboxId(p.signer, p.nonce) !== p.inbox) return bad('INBOX_ID_MISMATCH', 'shared inbox id does not recompute');
   if (p.type === 'inbox-delete') {
     const personal = p.kind === 'personal';

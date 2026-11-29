@@ -1,11 +1,12 @@
-// Regenerates records.json and proofs.json from fixed Ed25519 seeds: `node wire/vectors/generate.mjs`.
+// Regenerates records.json, kinds.json and proofs.json from fixed Ed25519 seeds: `node wire/vectors/generate.mjs`.
 // Ed25519 signing is deterministic, so the output is stable. Each record case states whether a hub should accept it
-// (`want`); the script refuses to write if Node's own verdict differs, so a vector never pins an accident. A case
-// without `want` pins whatever Node does (both hubs verify with OpenSSL, so they agree).
+// (`want`), and a case that is no announce may state whether it decodes at all (`wantOk`); the script refuses to write
+// if Node's own verdict differs, so a vector never pins an accident. A case without `want` pins whatever Node does
+// (both hubs verify with OpenSSL, so they agree). Kind cases (kinds.json) state their verdict (`ok`) the same way.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { fingerprint } from '../../src/identity.js';
-import { ANNOUNCE_MAX_BYTES, RECORD_MAX_BYTES, TS_MAX, decodeRecord } from '../../src/records.js';
+import { ANNOUNCE_MAX_BYTES, BODY_MAX_BYTES, FILE_MAX_BYTES, FILE_NAME_MAX_BYTES, RECORD_FIELD_KINDS, RECORD_MAX_BYTES, TS_MAX, decodeRecord } from '../../src/records.js';
 import { proofBytes, verifyProofs } from '../../src/transport/handshake.js';
 
 const here = (f) => new URL(f, import.meta.url);
@@ -38,7 +39,7 @@ function envelope(key, payload, o = {}) {
 }
 
 const cases = [];
-const add = (name, bytes, want) => cases.push({ name, bytes, want });
+const add = (name, bytes, want, wantOk) => cases.push({ name, bytes, want, wantOk });
 const flip = (s, i) => s.slice(0, i) + (s[i] === 'A' ? 'B' : 'A') + s.slice(i + 1);
 
 add('a valid announce', envelope(A, announce(A)), true);
@@ -184,7 +185,34 @@ const inboxId = crypto.createHash('sha256').update(`code-inbox/shared\0${A.fp}\0
 add('a valid msg (not an announce)', envelope(A, { type: 'msg', signer: A.fp, ts: 1, inbox: '2'.repeat(32), body: 'hello' }), false);
 add('a valid inbox-create (not an announce)', envelope(A, { type: 'inbox-create', signer: A.fp, ts: 1, inbox: inboxId, nonce: '1'.repeat(32), name: 'team' }), false);
 add('a valid invite (not an announce)', envelope(A, { type: 'invite', signer: A.fp, ts: 1, to: B.fp, kind: 'shared', inbox: inboxId, nonce: '1'.repeat(32) }), false);
-add('an invalid msg (empty body)', envelope(A, { type: 'msg', signer: A.fp, ts: 1, inbox: '2'.repeat(32), body: '' }), false);
+add('an invalid msg (empty body)', envelope(A, { type: 'msg', signer: A.fp, ts: 1, inbox: '2'.repeat(32), body: '' }), false, false);
+
+// msg.file: a file manifest. The hub judges announces only; these pin what every reader decodes (wantOk).
+const SHA = 'ab'.repeat(32);
+const fileMsg = (file, o = {}) => envelope(A, { type: 'msg', signer: A.fp, ts: 1, inbox: '2'.repeat(32), body: 'see file', file, ...o });
+const mf = (o = {}) => ({ name: 'report.pdf', size: 1234, sha256: SHA, ...o });
+add('a msg with a file', fileMsg(mf()), false, true);
+add('a msg with a file and an empty body', fileMsg(mf(), { body: '' }), false, true);
+add('a msg with an empty body and no file', envelope(A, { type: 'msg', signer: A.fp, ts: 1, inbox: '2'.repeat(32), body: '' }), false, false);
+add('a shared msg with a file', fileMsg(mf(), { epoch: 0, prev: null }), false, true);
+add('a file of FILE_MAX_BYTES', fileMsg(mf({ size: FILE_MAX_BYTES })), false, true);
+add('a file of FILE_MAX_BYTES + 1', fileMsg(mf({ size: FILE_MAX_BYTES + 1 })), false, false);
+add('an empty file', fileMsg(mf({ size: 0 })), false, true);
+add('a file of negative size', fileMsg(mf({ size: -1 })), false, false);
+add('a file size that is not an integer', fileMsg(mf({ size: 1.5 })), false, false);
+add('an uppercase sha256', fileMsg(mf({ sha256: SHA.toUpperCase() })), false, false);
+add('a sha256 of 63 hex', fileMsg(mf({ sha256: SHA.slice(1) })), false, false);
+for (const name of ['.', '..', 'a/b', 'a\\b', 'a\u0001b', 'a\u007fb', '']) add(`a file named ${J(name)}`, fileMsg(mf({ name })), false, false);
+add('a file named ...', fileMsg(mf({ name: '...' })), false, true);
+add('a file named .hidden', fileMsg(mf({ name: '.hidden' })), false, true);
+const multibyte = (n) => 'é'.repeat(Math.floor(n / 2)) + 'a'.repeat(n % 2);
+add(`a file name of FILE_NAME_MAX_BYTES UTF-8 bytes (multibyte)`, fileMsg(mf({ name: multibyte(FILE_NAME_MAX_BYTES) })), false, true);
+add(`a file name of FILE_NAME_MAX_BYTES + 1 UTF-8 bytes (multibyte)`, fileMsg(mf({ name: multibyte(FILE_NAME_MAX_BYTES + 1) })), false, false);
+add('a file name with a lone surrogate', envelope(A, `{"type":"msg","signer":"${A.fp}","ts":1,"inbox":"${'2'.repeat(32)}","body":"x","file":{"name":"a\\ud800","size":1,"sha256":"${SHA}"}}`), false, false);
+add('an extra key inside file', fileMsg({ ...mf(), mime: 'text/plain' }), false, false);
+add('a file without sha256', fileMsg({ name: 'a', size: 1 }), false, false);
+add('a file that is an array', fileMsg([]), false, false);
+add('a file that is null', fileMsg(null), false, false);
 
 // A record over RECORD_MAX_BYTES is refused before anything is parsed; a stand-in of that size.
 cases.push({ name: 'bytes over RECORD_MAX_BYTES', repeat: { hex: '20', n: RECORD_MAX_BYTES + 1 }, bytes: Buffer.alloc(RECORD_MAX_BYTES + 1, 0x20), want: false });
@@ -212,6 +240,7 @@ const records = cases.map((c) => {
   const d = decodeRecord(c.bytes);
   const announces = d.ok && d.payload.type === 'announce';
   if (c.want !== undefined && c.want !== announces) throw new Error(`"${c.name}": expected announce=${c.want}, Node says ${announces} (${d.reason ?? 'ok'}: ${d.detail ?? ''})`);
+  if (c.wantOk !== undefined && c.wantOk !== d.ok) throw new Error(`"${c.name}": expected decodeOk=${c.wantOk}, Node says ${d.ok} (${d.reason ?? 'ok'}: ${d.detail ?? ''})`);
   const out = { name: c.name };
   if (c.repeat) out.repeat = c.repeat; else out.hex = c.bytes.toString('hex');
   return { ...out, decodeOk: d.ok, nodeReason: d.ok ? null : d.reason, announce: announces };
@@ -221,6 +250,53 @@ if (!records.some((r) => r.nodeReason === 'TOO_LARGE')) throw new Error('no TOO_
 fs.writeFileSync(here('records.json'), `${J({
   description: 'Record vectors shared by every hub implementation. hex: the bytes of one record (or repeat: n bytes of the hex byte). decodeOk and nodeReason: what the Node codec (decodeRecord) says, for the Node runner only. announce: whether a hub must treat the bytes as a valid announce (decodeOk and type announce). A hub asserts only announce.',
   records,
+}, null, 1)}\n`);
+
+// ---- record field kinds: the readings of a field value every implementation shares, each with its stated verdict.
+const kinds = [];
+const kind = (k, name, value, ok) => {
+  if (RECORD_FIELD_KINDS[k](value) !== ok) throw new Error(`kind ${k} "${name}": expected ${ok}, Node says ${!ok}`);
+  kinds.push({ kind: k, name, value, ok });
+};
+kind('text', 'the empty string', '', true);
+kind('text', 'BODY_MAX_BYTES of ASCII', 'a'.repeat(BODY_MAX_BYTES), true);
+kind('text', 'BODY_MAX_BYTES + 1 of ASCII', 'a'.repeat(BODY_MAX_BYTES + 1), false);
+kind('text', 'BODY_MAX_BYTES of UTF-8 in 2-byte characters', 'é'.repeat(BODY_MAX_BYTES / 2), true);
+kind('text', 'one 2-byte character past BODY_MAX_BYTES', 'é'.repeat(BODY_MAX_BYTES / 2) + 'a', false);
+kind('text', 'a lone surrogate counts 3 bytes (at the cap)', 'a'.repeat(BODY_MAX_BYTES - 3) + '\ud800', true);
+kind('text', 'a lone surrogate counts 3 bytes (over the cap)', 'a'.repeat(BODY_MAX_BYTES - 2) + '\ud800', false);
+kind('text', 'a number', 7, false);
+kind('text', 'null', null, false);
+const file = (o = {}) => ({ name: 'a.txt', size: 1, sha256: SHA, ...o });
+kind('file', 'a manifest', file(), true);
+kind('file', 'keys in another order', { sha256: SHA, size: 1, name: 'a.txt' }, true);
+kind('file', 'size 0', file({ size: 0 }), true);
+kind('file', 'size FILE_MAX_BYTES', file({ size: FILE_MAX_BYTES }), true);
+kind('file', 'size FILE_MAX_BYTES + 1', file({ size: FILE_MAX_BYTES + 1 }), false);
+kind('file', 'size -1', file({ size: -1 }), false);
+kind('file', 'size 1.5', file({ size: 1.5 }), false);
+kind('file', 'size true', file({ size: true }), false);
+kind('file', 'size as a string', file({ size: '1' }), false);
+kind('file', 'an uppercase sha256', file({ sha256: SHA.toUpperCase() }), false);
+kind('file', 'a sha256 of 63 hex', file({ sha256: SHA.slice(1) }), false);
+kind('file', 'a sha256 of 65 hex', file({ sha256: `${SHA}a` }), false);
+kind('file', 'a sha256 with a trailing newline', file({ sha256: `${SHA}\n` }), false);
+for (const name of ['', '.', '..', 'a/b', '/', 'a\\b', 'a\u0000b', 'a\u001fb', 'a\u007fb', 'a\nb', 'name\n', 'a\ud800', '\udc00b']) kind('file', `name ${J(name)}`, file({ name }), false);
+for (const name of ['...', '.a', 'a.', 'a b', 'résumé.pdf', 'a\u0080b', '日本語.txt', '\u{1f600}.png']) kind('file', `name ${J(name)}`, file({ name }), true);
+kind('file', 'a name of FILE_NAME_MAX_BYTES UTF-8 bytes', file({ name: multibyte(FILE_NAME_MAX_BYTES) }), true);
+kind('file', 'a name of FILE_NAME_MAX_BYTES + 1 UTF-8 bytes', file({ name: multibyte(FILE_NAME_MAX_BYTES + 1) }), false);
+kind('file', 'a name of FILE_NAME_MAX_BYTES ASCII', file({ name: 'a'.repeat(FILE_NAME_MAX_BYTES) }), true);
+kind('file', 'a name of FILE_NAME_MAX_BYTES + 1 ASCII', file({ name: 'a'.repeat(FILE_NAME_MAX_BYTES + 1) }), false);
+kind('file', 'a name that is a number', file({ name: 7 }), false);
+kind('file', 'an extra key', { ...file(), mime: 'x' }, false);
+kind('file', 'a missing key', { name: 'a', size: 1 }, false);
+kind('file', 'an array', [], false);
+kind('file', 'null', null, false);
+kind('file', 'a string', 'a.txt', false);
+
+fs.writeFileSync(here('kinds.json'), `${J({
+  description: 'Record field kind vectors shared by every implementation: kind is a field kind of wire/spec.json, value a parsed JSON value, ok whether that kind accepts it.',
+  kinds,
 }, null, 1)}\n`);
 
 // ---- proofs

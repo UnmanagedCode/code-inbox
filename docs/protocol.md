@@ -39,10 +39,20 @@ The bytes of a record (a file on the share, a session frame's `rec`, a hub roste
 |---|---|
 | `RECORD_MAX_BYTES` | a whole record. `encodeRecord` refuses to sign a larger one (`RECORD_TOO_LARGE`), so no install signs, or accepts from itself, a record its readers would reject |
 | `BODY_MAX_BYTES` | a message body, as UTF-8 bytes. A send whose encoded record would still exceed `RECORD_MAX_BYTES` (heavily escaped characters) is refused `BODY_TOO_LARGE` too |
+| `FILE_MAX_BYTES` | a file a message carries (`msg.file.size`); a send of a larger one is refused `FILE_TOO_LARGE` |
+| `FILE_NAME_RE`, `FILE_NAME_MAX_BYTES` | a file's name: no `/`, `\` or control character (U+0000–U+001F, U+007F), not `.` or `..`, no lone surrogate, at most `FILE_NAME_MAX_BYTES` UTF-8 bytes |
+| `SHA256_RE` | a file's sha256: 64 lowercase hex |
 | `NAME_RE` | identity and inbox names: one short token, so a peer-chosen name cannot carry markup or prose into a prompt |
 | `ANNOUNCE_MAX_BYTES` | a whole announce record: held in memory per identity and broadcast by hubs. `encodeRecord` refuses a larger one, `decodeRecord` refuses one `TOO_LARGE` |
 
-Ids and nonces are 32 lowercase hex (`ID_RE`); fingerprints 64 (`FP_RE`); `ts` is an integer from 0 to `TS_MAX` (ms since the epoch, the signer's clock, never trusted for ordering). A `msg` body is non-empty.
+Ids and nonces are 32 lowercase hex (`ID_RE`); fingerprints 64 (`FP_RE`); `ts` is an integer from 0 to `TS_MAX` (ms since the epoch, the signer's clock, never trusted for ordering). A `msg` body is non-empty unless the message carries a `file`.
+
+**Field kinds** (`records.types` in `wire/spec.json`; the checkers are `RECORD_FIELD_KINDS` in `src/records.js` and `_KINDS` in `hub-py/code_inbox_hub/records.py`, pinned by `wire/vectors/kinds.json`):
+
+| Kind | Accepts |
+|---|---|
+| `text` | a string of at most `BODY_MAX_BYTES` UTF-8 bytes (a lone surrogate counts as the 3 bytes of its replacement); empty allowed |
+| `file` | exactly `{name, size, sha256}` in any key order: `name` by `FILE_NAME_RE` and `FILE_NAME_MAX_BYTES`, `size` a safe integer from 0 to `FILE_MAX_BYTES` (an empty file is allowed), `sha256` by `SHA256_RE`. Any other key is `BAD_PAYLOAD` |
 
 ### Self-certifying inbox ids
 
@@ -64,7 +74,7 @@ Every payload has `type`, `signer`, `ts`; no other fields than listed.
 | `join-request` | `to` (owner), `inbox` | mailbox(owner) | the inbox's owner is `to` (`NOT_OWNER`) | the `inbox-create` is unseen |
 | `join-response` | `to`, `request` (record id), `inbox`, `accept: false` | mailbox(requester) | the signer is the request's `to`, `to` its signer (`RESPONSE_MISMATCH`). A decline only: an admission is a `member` record | the request is unseen |
 | `member` | `inbox`, `seq ≥ 1`, `op: add\|remove`, `member`, `keepHead: msgId\|null` (on every remove, never on an add) | inbox(id) | the signer is the owner (`NOT_OWNER`), `member` is not the owner (`BAD_MEMBER_OP`) | the `inbox-create` is unseen |
-| `msg` | `inbox`, `body`, and on a shared inbox both `epoch` and `prev: msgId\|null` (the same sender's previous message in that inbox; null for its first) | inbox(id) | see below | see below |
+| `msg` | `inbox`, `body` (`text`), optionally `file` (`file`: the manifest of a file it carries), and on a shared inbox both `epoch` and `prev: msgId\|null` (the same sender's previous message in that inbox; null for its first). `body` may be empty only with a `file` (`BAD_PAYLOAD`) | inbox(id) | see below | see below |
 | `inbox-delete` | `kind: shared\|personal`, `inbox`, `nonce`; a personal one also `to` (the other party) and `invite` (the personal invite's record id), a shared one neither (`BAD_PAYLOAD`) | shared: directory; personal: mailbox(`to`) | always: the id recomputes from the signer (`INBOX_ID_MISMATCH` at decode) | — (never pends) |
 | `inbox-leave` | `to` (the owner), `inbox`, `epoch` (the leaver's current epoch) | mailbox(`to`) | `to` is the inbox's owner (`NOT_OWNER`), the signer is a member at `epoch` (`NOT_MEMBER`). An owner's own leave is `SELF_ADDRESSED` | the `inbox-create` (`INBOX_UNSEEN`) or the epoch (`EPOCH_UNSEEN`) is unseen |
 
@@ -77,6 +87,8 @@ Every payload has `type`, `signer`, `ts`; no other fields than listed.
 3. for every later `member remove` of the signer, the message is on that removal's kept chain (`REMOVED`; see [Removal](#removal)). Pending while a link of the chain is unseen (`CHAIN_UNSEEN`).
 
 Pending while the inbox or the epoch is unseen.
+
+A `file` changes none of these rules: a file message is valid, pending or refused exactly as the same message without it. The manifest is display data and the key to the bytes, which never travel inside a record; they are stored by `sha256`, never under `name` ([architecture.md → Files](architecture.md#files)).
 
 ### Membership by epoch
 
@@ -322,13 +334,16 @@ All under the backend root; the page calls them relative (`api/...`). Every HTTP
 
 **Request guard, every POST:** a browser's `Sec-Fetch-Site` must be `same-origin` or `none`; without that header, an `Origin` is refused (403 `FORBIDDEN`). Then `Content-Type: application/json` (415 `UNSUPPORTED_MEDIA_TYPE`). A request body over `MAX_REQUEST_BYTES` is 413 `PAYLOAD_TOO_LARGE`.
 
+**File upload** (`POST api/inboxes/:id/files`, a raw route in `src/http.js`): the same `Sec-Fetch-Site`/`Origin` guard (403), then `Content-Type: application/octet-stream` exactly (415). A `Content-Length` over the cap (`FILE_MAX_BYTES`) is 413 `FILE_TOO_LARGE` before a byte is read; a body that streams past it is 413 `FILE_TOO_LARGE` as soon as it does. Any refusal answers with `Connection: close` and drops the unread rest of the body. This server sets no request timeout (`requestTimeout = 0`); cc's own server, in front of it, keeps Node's default `requestTimeout`, so an upload through cc's page must arrive whole within it (README → Known limitations).
+
 **Refusals** are `{error, code}`; the HTTP status per code is `STATUS` in `src/routes.js` (an unlisted code is 409, an unexpected failure 500 `INTERNAL`).
 
 | Route | Body | Answer |
 |---|---|---|
 | `GET api/health` | — | `{ok: true}` |
 | `GET api/state` | — | `{identity, transport, directory, sharedInboxes, invites, joinRequests, inboxes, diagnostics, notify}` (shapes: `frontend/src/types.ts` `State`). **`transport`** = `{kind, configured, dir, listen, listening, connections, card, error, outboxError}`: `kind` is `file-share`, `network` or null; `listen` the saved listener (`{host, port}` or null); `listening` where it is bound while up (`{host, port}`, else null); `connections` one row per configured connection, `{address, kind: 'peer'\|'hub'\|null, state: 'connecting'\|'up'\|'waiting'\|'idle'\|'stopped', peers: [{fp, name}], error: {code, message}\|null}` (the saved list with `state: 'connecting'` while no transport runs; codes: [transport.md → Connections](transport.md#connections)); `card` this install's current announce as a contact card (or null); `error` `{code, message}` when the stored transport was invalid at boot (`NETWORK_INVALID`, `SHARE_INVALID`, `SHARE_UNSAFE`, `TRANSPORT_INVALID`) or the listener could not start (`LISTEN_FAILED`); `outboxError` `{code, message}` of the latest send failure still holding writes in the outbox (`diagnostics.outbox`), else null. **`directory`** = every shown identity but this install, strangers included: `[{fp, fingerprint, name, contact: boolean, presence: [{via: 'direct'\|'hub', address: string\|null}]}]` (`presence`: its ready sessions, `address` the connection's or null for one accepted on the listener, and each hub whose roster has it; empty when not reachable now) |
-| `GET api/inboxes/:id/messages` | — | `{inbox, messages: [{id, seq, sender: {fp, name}, ts, body}]}`: every valid message, in acceptance order |
+| `GET api/inboxes/:id/messages` | — | `{inbox, messages: [{id, seq, sender: {fp, name}, ts, body, file}]}`: every valid message, in acceptance order. `file` is null or `{name, size, sha256, state, have}`: `state` `held` (this install holds the verified bytes; `have` = `size`) or `none` (`have` 0) |
+| `GET api/inboxes/:id/messages/:msg/file` | — | The file's bytes: 200, `Content-Type: application/octet-stream`, `Content-Length`, `Content-Disposition: attachment; filename="<ASCII fallback>"; filename*=UTF-8''<the exact name, percent-encoded>` (`contentDisposition`, `src/http.js`; the fallback replaces non-ASCII, `"` and `\` with `_`). `INBOX_UNKNOWN` 404, `NOT_MEMBER` 409, `MESSAGE_UNKNOWN` 404 (no valid message with that id in the inbox), `FILE_NONE` 409 (the message has no file), `FILE_NOT_HELD` 404 |
 | `GET api/sessions` | — | `{sessions: [{sessionId, label, status, live}], target, autoStart}`: cc's top-level conductors; 503 `CONDUCTOR_UNAVAILABLE` without cc |
 | `POST api/identity` | `{name}` | `{name}` |
 | `POST api/share` | `{dir}` | `{shareDir}`; makes the file share the transport. `SHARE_INVALID` 400 |
@@ -345,6 +360,7 @@ All under the backend root; the page calls them relative (`api/...`). Every HTTP
 | `POST api/inboxes/:id/delete` | `{}` | `{id}`: the owner's Delete of a shared inbox, or a party's Revoke of an accepted personal one. `TRANSPORT_UNCONFIGURED` 409, `INBOX_UNKNOWN` 404, `NOT_OWNER` 403 (shared, not the owner), `NOT_MEMBER` 409 (personal, not a party of an accepted inbox) |
 | `POST api/inboxes/:id/leave` | `{}` | `{id}`: a member leaves a shared inbox. `TRANSPORT_UNCONFIGURED` 409, `INBOX_UNKNOWN` 404, `NOT_MEMBER` 409, `BAD_REQUEST` 400 (a personal inbox is revoked, not left), `OWNER_CANNOT_LEAVE` 409 |
 | `POST api/inboxes/:id/messages` | `{body}` | `{id, inbox}`. Refusals as `send_message`: `NOT_MEMBER` 409, `INBOX_UNKNOWN` 404, `TRANSPORT_UNCONFIGURED` 409, `SHARE_UNSAFE` 409, `BAD_REQUEST` 400 (not a non-empty string), `BODY_TOO_LARGE` 413 |
+| `POST api/inboxes/:id/files?name=<percent-encoded name>` | the file's raw bytes (`application/octet-stream`) | `{id, inbox, file: {name, size, sha256}}`: a file message with an empty body. `TRANSPORT_UNCONFIGURED` 409, `INBOX_UNKNOWN` 404, `NOT_MEMBER` 409 and `FILE_NAME_INVALID` 400 (the name absent or outside the rule) are refused before the body is read; `FILE_TOO_LARGE` 413; `SHARE_UNSAFE` 409 |
 | `POST api/notify` | `{sessionId}` or `{sessionId: null}` | `{target, autoStart}`; `SESSION_UNKNOWN` unless a top-level conductor |
 | `POST api/mcp` | cc's tool call | below |
 
@@ -361,13 +377,15 @@ cc POSTs `{tool, arguments, caller, format}` to `api/mcp`; every well-formed cal
 | Tool | Input | json output |
 |---|---|---|
 | `list_inboxes` | — | `{inboxes: [{id, kind, name, members: [{fp, name}], unread}]}` |
-| `read_messages` | `inbox` (required), `after`, `limit` (1–`READ_LIMIT_MAX`, default `READ_LIMIT_DEFAULT`), `markRead` (default true) | `{inbox, notice, messages: [{id, seq, sender: {fp, name}, ts, body, untrusted: true}], cursor}` |
-| `send_message` | `inbox`, `body` | `{id, inbox}` |
+| `read_messages` | `inbox` (required), `after`, `limit` (1–`READ_LIMIT_MAX`, default `READ_LIMIT_DEFAULT`), `markRead` (default true) | `{inbox, notice, messages: [{id, seq, sender: {fp, name}, ts, body, file: {name, size, sha256}\|null, untrusted: true}], cursor}` |
+| `send_message` | `inbox` (required); `body`; `path` (an absolute local path). `body` is required without `path`, optional with it | `{id, inbox}`, plus `file: {name, size, sha256}` when `path` was given |
 
 - **Refusals of `read_messages` and `send_message`:** `INBOX_UNKNOWN` for an inbox this install does not know, a deleted or revoked one included; `NOT_MEMBER` for one it knows but is not a party or member of, a removed member's or a leaver's included.
+- **`read_messages.file`** is the manifest only: never what this install holds of the file, its bytes or a path.
+- **`send_message` with `path`:** one message carrying the file and `body` (empty when absent); the file's name is the path's last segment. Refused, after `TRANSPORT_UNCONFIGURED`, `INBOX_UNKNOWN`, `NOT_MEMBER` and `BAD_REQUEST`/`BODY_TOO_LARGE` for the body: `FILE_PATH_INVALID` (not a string or not absolute; does not resolve; resolves, through any symlinks, to the data dir or inside it; not a regular file), `FILE_TOO_LARGE` (over `FILE_MAX_BYTES`), `FILE_NAME_INVALID` (the last segment is not a valid file name); then `SHARE_UNSAFE` as any send.
 
 - **`read_messages` without `after`:** messages from others with an acceptance seq above the read cursor. **With `after`:** every message above it, own included. `markRead` advances the cursor to the last one returned.
-- **Untrusted framing (text):** a fixed notice line (`UNTRUSTED_NOTICE`, `src/mcp.js`), then each body between `<<<UNTRUSTED-<nonce>` and `UNTRUSTED-<nonce>>>>`. The nonce is random for each response and redrawn if any body contains it, so a body cannot close its frame.
+- **Untrusted framing (text):** a fixed notice line (`UNTRUSTED_NOTICE`, `src/mcp.js`), then each body between `<<<UNTRUSTED-<nonce>` and `UNTRUSTED-<nonce>>>>`. A message's file is a line `file: <name> (<size> bytes, sha256 <hex>)` inside the same frame, before the body: the name is peer-chosen. The nonce is random for each response and redrawn if any body or file name contains it, so neither can close its frame.
 
 ## cc routes used
 
