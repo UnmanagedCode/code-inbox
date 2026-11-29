@@ -44,7 +44,7 @@ export function App() {
           : <section className="panel"><p className="muted">This install is not a party or member of that inbox.</p><button type="button" onClick={() => open(null)}>← Inboxes</button></section>
       ) : (
         <>
-          <InboxList inboxes={state.inboxes} selfFp={state.identity.fp} open={open} />
+          <InboxList inboxes={state.inboxes} selfFp={state.identity.fp} open={open} operators={state.notify.operators} assignments={state.notify.assignments} defaultOperator={state.notify.defaultOperator} refresh={refresh} />
           <InvitesPanel state={state} refresh={refresh} />
           <DirectoryPanel state={state} refresh={refresh} />
           <IdentityPanel state={state} refresh={refresh} />

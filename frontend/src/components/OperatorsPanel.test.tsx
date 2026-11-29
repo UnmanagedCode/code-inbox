@@ -62,38 +62,21 @@ describe('OperatorsPanel', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('OPERATOR_IN_USE: operator is in use by the default');
   });
 
-  // Invariant: the selects post the routing: the default (None → null) and an inbox ((default) → null).
-  it('the default select and an inbox select post their operator, or null', async () => {
+  // Invariant: the default select posts the default operator (None → null); inbox routing is not on this panel.
+  it('the default select posts its operator, or null', async () => {
     const calls = stubFetch();
     const refresh = vi.fn();
     const notify = { operators: [op('o1', 'triage')], assignments: { [inbox.id]: 'o1' }, defaultOperator: 'o1' };
     render(<OperatorsPanel state={stateWith(notify)} refresh={refresh} />);
+    expect(screen.queryByRole('combobox', { name: 'Operator for bob' })).toBeNull();
     fireEvent.change(screen.getByRole('combobox', { name: 'Default operator' }), { target: { value: '' } });
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByRole('combobox', { name: 'Operator for bob' }), { target: { value: '' } });
-    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
-    fireEvent.change(screen.getByRole('combobox', { name: 'Operator for bob' }), { target: { value: 'o1' } });
-    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(3));
     fireEvent.change(screen.getByRole('combobox', { name: 'Default operator' }), { target: { value: 'o1' } });
-    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
     expect(calls).toEqual([
       { url: 'api/default-operator', body: { operatorId: null } },
-      { url: `api/inboxes/${inbox.id}/operator`, body: { operatorId: null } },
-      { url: `api/inboxes/${inbox.id}/operator`, body: { operatorId: 'o1' } },
       { url: 'api/default-operator', body: { operatorId: 'o1' } },
     ]);
-  });
-
-  // Invariant: a shared inbox routes like a personal one: its select posts the operator for that inbox.
-  it('the Routing select of a shared inbox posts its operator', async () => {
-    const calls = stubFetch();
-    const refresh = vi.fn();
-    const shared: Inbox = { id: 's'.repeat(32), kind: 'shared', name: 'team', owner: null, members: [], unread: 0 };
-    const state = { ...stateWith({ operators: [op('o1', 'triage')] }), inboxes: [inbox, shared] } as unknown as State;
-    render(<OperatorsPanel state={state} refresh={refresh} />);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Operator for team' }), { target: { value: 'o1' } });
-    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
-    expect(calls).toEqual([{ url: `api/inboxes/${shared.id}/operator`, body: { operatorId: 'o1' } }]);
   });
 
   // Invariant: while cc's session list is unavailable the page does not claim a remembered conductor is not running.
@@ -109,10 +92,10 @@ describe('OperatorsPanel', () => {
   it('says mail on (default) is not notified while the default is None', () => {
     stubFetch();
     const { unmount } = render(<OperatorsPanel state={stateWith()} refresh={vi.fn()} />);
-    expect(screen.getByText('Mail in inboxes on (default) is not notified.')).toBeTruthy();
+    expect(screen.getByText('Inboxes on (default) are not notified while the default operator is None.')).toBeTruthy();
     unmount();
     render(<OperatorsPanel state={stateWith({ operators: [op('o1', 'triage')], defaultOperator: 'o1' })} refresh={vi.fn()} />);
-    expect(screen.queryByText('Mail in inboxes on (default) is not notified.')).toBeNull();
+    expect(screen.queryByText('Inboxes on (default) are not notified while the default operator is None.')).toBeNull();
   });
 
   // Invariant: an operator's name and start prompt are only ever text: markup in them never becomes an element.

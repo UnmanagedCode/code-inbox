@@ -32,7 +32,7 @@ Details of every flow: [docs/features.md](docs/features.md).
 3. Open **Code Inbox** in cc's navigation.
 4. Set a **name** and pick a **transport**: the absolute path of a **share directory**, or **Network**: an optional listener (a host and port; loopback by default) plus any number of **connections** (`host:port` of another install's listener or of a hub: [Run the hub](#run-the-hub)). Then press **Announce**.
    - In network mode everyone you are connected to, or who shares a hub with you, appears in the **Directory** and can be invited. A **contact card** (Contacts panel → Copy) says who you are, not where: importing one makes that identity a contact.
-5. Under **Operators**, add an operator, then set the **default operator** and/or route inboxes to it. This turns on the plugin's Auto-start in cc so the backend (and the notifier) runs from cc's boot.
+5. Under **Operators**, add an operator, then set the **default operator** and/or route inboxes to it with the select on each row of the Inboxes panel. This turns on the plugin's Auto-start in cc so the backend (and the notifier) runs from cc's boot.
 
 Repeat on every install. Then invite each other from the **Directory**.
 

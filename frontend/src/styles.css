@@ -59,6 +59,9 @@ h3 { font-size: 0.875rem; margin: 0.75rem 0 0.25rem; color: var(--muted-foregrou
 .panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; }
 .row { display: flex; align-items: flex-end; gap: 0.5rem; flex-wrap: wrap; margin: 0.25rem 0; }
 .grow { flex: 1 1 12rem; min-width: 0; }
+.inbox-row { align-items: center; }
+.inbox-row .grow { overflow-wrap: anywhere; }
+.operator-select { flex: 0 1 12rem; width: auto; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 .stack { display: flex; flex-direction: column; gap: 0.25rem; }
 .left { justify-content: flex-start; text-align: left; }
 .muted { color: var(--muted-foreground); }
