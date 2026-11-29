@@ -142,7 +142,7 @@ Each attempt:
 | `shutdown()` | nothing is armed |
 
 - Timers use the injected `schedule` and `now`. A connection's reconnects never depend on contacts: whoever is at the address becomes reachable, strangers and hubs included.
-- **Errors** on a connection's row (never a REST refusal: connecting is asynchronous): a socket code (`ECONNREFUSED`, `ENOTFOUND`, …), `CONNECTION_TIMEOUT`, `CONNECTION_PROTOCOL` (not a v2 hello, a `bye` before it, or the handshake broke the protocol), `CONNECTION_REFUSED` (a `PROOF` refusal either way), `CONNECTION_LIMIT` (no session slot when the greeting ended), `CONNECTION_CLOSED` (the far end closed during the handshake), `HUB_REFUSED`, `HUB_DUPLICATE`.
+- **Errors** on a connection's row (never a REST refusal: connecting is asynchronous): a socket code (`ECONNREFUSED`, `ENOTFOUND`, …), `CONNECTION_TIMEOUT`, `CONNECTION_PROTOCOL` (not a hello of the current `HELLO_VERSION`, a `bye` before it, or the handshake broke the protocol), `CONNECTION_REFUSED` (a `PROOF` refusal either way), `CONNECTION_LIMIT` (no session slot when the greeting ended), `CONNECTION_CLOSED` (the far end closed during the handshake), `HUB_REFUSED`, `HUB_DUPLICATE`.
 - Two connections that reach the same hub register the same identities: the later registration wins and the other shows `HUB_DUPLICATE`.
 
 ### Pooling and duplicates

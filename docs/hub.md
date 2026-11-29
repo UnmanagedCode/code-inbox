@@ -27,7 +27,7 @@ Exposure is deliberate: bind loopback and front the hub with an SSH tunnel or re
 
 ### Limits (`wire/spec.json`)
 
-Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, `frames`, `session`, `records`) and exported by `src/hub/hub.js`, `src/transport/frames.js`, `src/transport/tcpSession.js` and `src/records.js`; any hub implementation reads the same file. `HUB_DATA_MAX` is derived from `HUB_CHUNK_BYTES` in code.
+Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, `frames`, `session`, `records`) and exported by `src/hub/hub.js`, `src/transport/frames.js`, `src/transport/tcpSession.js` and `src/records.js`; any hub implementation reads the same file.
 
 | Constant | Bounds |
 |---|---|
