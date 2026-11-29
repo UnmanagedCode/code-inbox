@@ -2,6 +2,8 @@
 
 Every wire format code-inbox owns, and the cc routes it uses. The record codec lives in `src/records.js`; the validity rules in `src/state.js`.
 
+**Shared wire spec.** Every limit, pattern, record field table and frame schema a hub needs is in `wire/spec.json` (sections `records`, `frames`, `hubLink`, `session`, `proof`, `addr`, `hub`), read by the Node modules through `src/wire.js`. Schemas are data in a closed vocabulary of field kinds, implemented once per language; cross-field record rules and endpoint-only frames (`prove`, `rec`, `pull`, `recs`) are code. `wire/vectors/*.json` pin framing, frame and record schemas, announce verification, handshake proofs, address rules and the hub CLI; `tests/vectors.test.mjs` runs them against the Node modules, and any other implementation runs the same files.
+
 ## Records
 
 ### Envelope
@@ -33,7 +35,7 @@ The bytes of a record (a file on the share, a session frame's `rec`, a hub roste
 
 ### Bounds
 
-| Constant (`src/records.js`) | Bounds |
+| Constant (`wire/spec.json`, exported by `src/records.js`) | Bounds |
 |---|---|
 | `RECORD_MAX_BYTES` | a whole record. `encodeRecord` refuses to sign a larger one (`RECORD_TOO_LARGE`), so no install signs, or accepts from itself, a record its readers would reject |
 | `BODY_MAX_BYTES` | a message body, as UTF-8 bytes. A send whose encoded record would still exceed `RECORD_MAX_BYTES` (heavily escaped characters) is refused `BODY_TOO_LARGE` too |
@@ -216,14 +218,14 @@ Owned by `src/transport/frames.js` (framing, schemas, limits), `src/transport/ha
 
 | Constant | Where | Bounds |
 |---|---|---|
-| `TCP_HELLO_FRAME_MAX` | `frames.js` | every frame before the session is ready |
+| `TCP_HELLO_FRAME_MAX` | `wire/spec.json` → `frames.js` | every frame before the session is ready |
 | `TCP_FRAME_MAX` | `frames.js` | every frame after |
 | `TCP_BATCH_BYTES` | `frames.js` | record bytes a server packs into one `recs` |
-| `TCP_MAX_IDENTITIES` | `frames.js` | ids in one `prove`; identities on one endpoint |
+| `TCP_MAX_IDENTITIES` | `wire/spec.json` → `frames.js` | ids in one `prove`; identities on one endpoint |
 | `TCP_PULL_ROUTES_MAX` | `frames.js` | routes in one `pull` / `recs` |
-| `TCP_HANDSHAKE_MS` | `tcpSession.js` | the whole handshake (and an outbound connection's greeting); then the connection is destroyed |
-| `TCP_FRAME_MS` | `tcpSession.js` | a post-ready frame, from its first byte to its last |
-| `TCP_PING_MS`, `TCP_IDLE_MS` | `tcpSession.js` | keepalive interval; nothing received for this long closes |
+| `TCP_HANDSHAKE_MS` | `wire/spec.json` → `tcpSession.js` | the whole handshake (and an outbound connection's greeting); then the connection is destroyed |
+| `TCP_FRAME_MS` | `wire/spec.json` → `tcpSession.js` | a post-ready frame, from its first byte to its last |
+| `TCP_PING_MS`, `TCP_IDLE_MS` | `wire/spec.json` → `tcpSession.js` | keepalive interval; nothing received for this long closes |
 | `TCP_REQUEST_MS` | `tcpSession.js` | a `pull` without its answer fails |
 | `TCP_INBOUND_QUEUE`, `TCP_WRITE_BUFFER_MAX` | `tcpSession.js` | frames queued before the socket pauses; unflushed bytes before it is destroyed |
 
@@ -284,7 +286,7 @@ One form: `host:port` (`parseHostPort` / `formatHostPort`, `src/transport/addr.j
 
 ## Hub link wire format
 
-Owned by `src/transport/frames.js` (`parseHubFrame`, `HUB_PHASES`, the `HUB_*` frame limits) and `src/transport/hubConn.js` (phases, deadlines, keepalive). Behaviour on top of it: [hub.md](hub.md).
+Owned by `src/transport/frames.js` (`parseHubFrame`, `HUB_PHASES`, the `HUB_*` frame limits: `wire/spec.json` → `hubLink`) and `src/transport/hubConn.js` (phases, deadlines, keepalive). Behaviour on top of it: [hub.md](hub.md).
 
 - **Framing:** as endpoint frames ([Framing](#framing)): a 4-byte length, then one UTF-8 JSON object with a string `t`; the length is checked against the phase's limit from the header. Before `ok` the limit is `TCP_HELLO_FRAME_MAX`, after it `HUB_FRAME_MAX`.
 - **Exact schemas per receiving role:** the hub and the client each parse with their own table (`HUB_PHASES[role][phase]`), so a frame sent in the wrong direction, out of phase, with an unknown `t`, a missing or extra key, or any field failure is `bye PROTOCOL`.
@@ -312,7 +314,7 @@ Owned by `src/transport/frames.js` (`parseHubFrame`, `HUB_PHASES`, the `HUB_*` f
 
 - **Stream ids** are per link: odd ids are chosen by the client for streams it opens, even ids by the hub for streams it delivers. Reopening an id still open is `bye PROTOCOL`.
 - Inside a stream run the endpoint handshake (targeted: the dialer names the fp it opened the stream to) and session frames exactly as over a TCP socket ([Handshake](#handshake), [Session frames](#session-frames-after-ready)), with their own phase limits and deadlines.
-- Deadlines and keepalive on the link: `TCP_HANDSHAKE_MS` for the registration, `TCP_FRAME_MS` for a partial frame, `TCP_IDLE_MS` of silence, `TCP_PING_MS` pings. Hub-side caps: [hub.md → Limits](hub.md#limits-srchubhubjs-srctransportframesjs).
+- Deadlines and keepalive on the link: `TCP_HANDSHAKE_MS` for the registration, `TCP_FRAME_MS` for a partial frame, `TCP_IDLE_MS` of silence, `TCP_PING_MS` pings. Hub-side caps: [hub.md → Limits](hub.md#limits-wirespecjson).
 
 ## REST routes
 

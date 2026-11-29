@@ -1,0 +1,421 @@
+{
+ "description": "Address vectors shared by every hub implementation. isHost: a string is an IP address or a hostname. isLoopbackHost: reachable from this machine only (localhost, 127.0.0.0/8, ::1, and their IPv4-mapped forms), judged on parsed addresses. validateHubListen: {host, port} is accepted as given (ok: true) or refused HUB_INVALID (ok: false); a port that is not a JSON integer 0-65535 is refused.",
+ "isHost": [
+  {
+   "host": "127.0.0.1",
+   "ok": true
+  },
+  {
+   "host": "0.0.0.0",
+   "ok": true
+  },
+  {
+   "host": "255.255.255.255",
+   "ok": true
+  },
+  {
+   "host": "::1",
+   "ok": true
+  },
+  {
+   "host": "::",
+   "ok": true
+  },
+  {
+   "host": "localhost",
+   "ok": true
+  },
+  {
+   "host": "example.com",
+   "ok": true
+  },
+  {
+   "host": "EXAMPLE.com",
+   "ok": true
+  },
+  {
+   "host": "a",
+   "ok": true
+  },
+  {
+   "host": "a-b.c-d",
+   "ok": true
+  },
+  {
+   "host": "xn--bcher-kva.example",
+   "ok": true
+  },
+  {
+   "host": "::ffff:127.0.0.1",
+   "ok": true
+  },
+  {
+   "host": "::ffff:1.2.3.4",
+   "ok": true
+  },
+  {
+   "host": "1:2:3:4:5:6:7:8",
+   "ok": true
+  },
+  {
+   "host": "2001:db8::1",
+   "ok": true
+  },
+  {
+   "host": "fe80::1%eth0",
+   "ok": true
+  },
+  {
+   "host": "01.2.3.4",
+   "ok": true
+  },
+  {
+   "host": "1.2.3",
+   "ok": true
+  },
+  {
+   "host": "127.1",
+   "ok": true
+  },
+  {
+   "host": "999.1.1.1",
+   "ok": true
+  },
+  {
+   "host": "0x7f.1",
+   "ok": true
+  },
+  {
+   "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": true
+  },
+  {
+   "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": false
+  },
+  {
+   "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": true
+  },
+  {
+   "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": false
+  },
+  {
+   "host": "",
+   "ok": false
+  },
+  {
+   "host": "-a",
+   "ok": false
+  },
+  {
+   "host": "a-",
+   "ok": false
+  },
+  {
+   "host": "a..b",
+   "ok": false
+  },
+  {
+   "host": "a.b.",
+   "ok": false
+  },
+  {
+   "host": ".a",
+   "ok": false
+  },
+  {
+   "host": "a_b",
+   "ok": false
+  },
+  {
+   "host": "exa mple",
+   "ok": false
+  },
+  {
+   "host": "host\n",
+   "ok": false
+  },
+  {
+   "host": "\nhost",
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1\n",
+   "ok": false
+  },
+  {
+   "host": "::1\n",
+   "ok": false
+  },
+  {
+   "host": " ::1",
+   "ok": false
+  },
+  {
+   "host": "[::1]",
+   "ok": false
+  },
+  {
+   "host": "1:2:3:4:5:6:7:8:9",
+   "ok": false
+  },
+  {
+   "host": ":::",
+   "ok": false
+  },
+  {
+   "host": "::g",
+   "ok": false
+  },
+  {
+   "host": "fe80::1%",
+   "ok": false
+  },
+  {
+   "host": "é.example",
+   "ok": false
+  },
+  {
+   "host": "ａ.example",
+   "ok": false
+  },
+  {
+   "host": "a:80",
+   "ok": false
+  },
+  {
+   "host": "a/b",
+   "ok": false
+  },
+  {
+   "host": "a b",
+   "ok": false
+  }
+ ],
+ "isLoopbackHost": [
+  {
+   "host": "localhost",
+   "ok": true
+  },
+  {
+   "host": "LOCALHOST",
+   "ok": false
+  },
+  {
+   "host": "localhost.",
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "ok": true
+  },
+  {
+   "host": "127.0.0.0",
+   "ok": true
+  },
+  {
+   "host": "127.255.255.255",
+   "ok": true
+  },
+  {
+   "host": "127.1.2.3",
+   "ok": true
+  },
+  {
+   "host": "126.255.255.255",
+   "ok": false
+  },
+  {
+   "host": "128.0.0.1",
+   "ok": false
+  },
+  {
+   "host": "0.0.0.0",
+   "ok": false
+  },
+  {
+   "host": "10.0.0.1",
+   "ok": false
+  },
+  {
+   "host": "192.168.1.1",
+   "ok": false
+  },
+  {
+   "host": "::1",
+   "ok": true
+  },
+  {
+   "host": "0:0:0:0:0:0:0:1",
+   "ok": true
+  },
+  {
+   "host": "0000:0000:0000:0000:0000:0000:0000:0001",
+   "ok": true
+  },
+  {
+   "host": "::ffff:127.0.0.1",
+   "ok": true
+  },
+  {
+   "host": "::ffff:127.255.0.1",
+   "ok": true
+  },
+  {
+   "host": "::ffff:7f00:1",
+   "ok": true
+  },
+  {
+   "host": "::",
+   "ok": false
+  },
+  {
+   "host": "::2",
+   "ok": false
+  },
+  {
+   "host": "::ffff:128.0.0.1",
+   "ok": false
+  },
+  {
+   "host": "::ffff:0.0.0.0",
+   "ok": false
+  },
+  {
+   "host": "fe80::1%eth0",
+   "ok": false
+  },
+  {
+   "host": "2001:db8::1",
+   "ok": false
+  },
+  {
+   "host": "127.1",
+   "ok": false
+  },
+  {
+   "host": "01.2.3.4",
+   "ok": false
+  },
+  {
+   "host": "1.2.3",
+   "ok": false
+  },
+  {
+   "host": "example.com",
+   "ok": false
+  },
+  {
+   "host": "",
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1\n",
+   "ok": false
+  }
+ ],
+ "validateHubListen": [
+  {
+   "host": "127.0.0.1",
+   "port": 0,
+   "ok": true
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 65535,
+   "ok": true
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 47822,
+   "ok": true
+  },
+  {
+   "host": "localhost",
+   "port": 1,
+   "ok": true
+  },
+  {
+   "host": "0.0.0.0",
+   "port": 9000,
+   "ok": true
+  },
+  {
+   "host": "::",
+   "port": 9000,
+   "ok": true
+  },
+  {
+   "host": "example.com",
+   "port": 80,
+   "ok": true
+  },
+  {
+   "host": "::1",
+   "port": 1,
+   "ok": true
+  },
+  {
+   "host": "",
+   "port": 0,
+   "ok": false
+  },
+  {
+   "host": "not a host",
+   "port": 80,
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 65536,
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": -1,
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 1.5,
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": "80",
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": null,
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": true,
+   "ok": false
+  },
+  {
+   "host": "[::1]",
+   "port": 80,
+   "ok": false
+  },
+  {
+   "host": "host\n",
+   "port": 80,
+   "ok": false
+  },
+  {
+   "host": null,
+   "port": 80,
+   "ok": false
+  },
+  {
+   "host": 5,
+   "port": 80,
+   "ok": false
+  }
+ ]
+}

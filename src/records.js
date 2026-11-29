@@ -1,24 +1,27 @@
 import crypto from 'node:crypto';
 import { CodedError } from './errors.js';
 import { fingerprint, verifySignature } from './identity.js';
+import { WIRE } from './wire.js';
 
 // The wire format: the only module that knows how a record is laid out, signed and validated
-// (docs/protocol.md → Records). Everything here is pure.
+// (docs/protocol.md → Records). Everything here is pure. The limits, patterns and per-type field tables are
+// wire/spec.json's (`WIRE.records`), shared with every hub implementation; the cross-field rules are here.
 
-export const RECORD_MAX_BYTES = 32 * 1024;
+const R = WIRE.records;
+export const RECORD_MAX_BYTES = R.RECORD_MAX_BYTES;
 // An announce's whole record: it is held in memory per identity and broadcast by hubs.
-export const ANNOUNCE_MAX_BYTES = 1024;
-export const BODY_MAX_BYTES = 16 * 1024;
-export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
-export const FP_RE = /^[0-9a-f]{64}$/;
+export const ANNOUNCE_MAX_BYTES = R.ANNOUNCE_MAX_BYTES;
+export const BODY_MAX_BYTES = R.BODY_MAX_BYTES;
+export const NAME_RE = new RegExp(R.NAME_RE);
+export const FP_RE = new RegExp(R.FP_RE);
 // Record ids, inbox ids and nonces.
-export const ID_RE = /^[0-9a-f]{32}$/;
+export const ID_RE = new RegExp(R.ID_RE);
 // The largest ts a JavaScript Date can represent: a later one could not be displayed.
-export const TS_MAX = 8_640_000_000_000_000;
+export const TS_MAX = R.TS_MAX;
 
-const DOMAIN = Buffer.from('code-inbox/v1\0', 'utf8');
-const ENVELOPE_KEYS = ['v', 'key', 'payload', 'sig'];
-const B64URL_RE = /^[A-Za-z0-9_-]*$/;
+const DOMAIN = Buffer.from(R.DOMAIN, 'utf8');
+const ENVELOPE_KEYS = R.ENVELOPE_KEYS;
+const B64URL_RE = new RegExp(R.B64URL_RE);
 
 const sha256hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
@@ -54,25 +57,21 @@ const isBody = (v) => typeof v === 'string' && v.length > 0 && Buffer.byteLength
 const isTs = (v) => isInt(0)(v) && v <= TS_MAX;
 const NAME = Symbol('name');
 
+// The field kinds wire/spec.json may use for a record field: a name, `{int: min}` or `{oneOf: [...]}`.
+const KINDS = { fp: isFp, id: isId, bool: isBool, idOrNull: isIdOrNull, body: isBody, name: NAME, false: (v) => v === false };
+function fieldCheck(kind) {
+  if (typeof kind === 'string' && Object.hasOwn(KINDS, kind)) return KINDS[kind];
+  if (kind && typeof kind === 'object' && Number.isSafeInteger(kind.int)) return isInt(kind.int);
+  if (kind && typeof kind === 'object' && Array.isArray(kind.oneOf)) return oneOf(...kind.oneOf);
+  throw new Error(`wire spec: unknown record field kind ${JSON.stringify(kind)}`);
+}
+
 // Per type: field → check (`NAME` marks a name, refused as BAD_NAME); `optional` lists fields that may be absent.
-const SCHEMA = {
-  // Who an identity is, never where: routes are the user's connections (docs/transport.md).
-  announce: { fields: { name: NAME } },
-  'inbox-create': { fields: { inbox: isId, nonce: isId, name: NAME } },
-  invite: { fields: { to: isFp, kind: oneOf('personal', 'shared'), inbox: isId, nonce: isId } },
-  'invite-response': { fields: { to: isFp, invite: isId, inbox: isId, accept: isBool } },
-  'join-request': { fields: { to: isFp, inbox: isId } },
-  'join-response': { fields: { to: isFp, request: isId, inbox: isId, accept: (v) => v === false } },
-  // A remove carries keepHead: the last of the member's messages the owner accepted (null: none). docs/protocol.md → Removal.
-  member: { fields: { inbox: isId, seq: isInt(1), op: oneOf('add', 'remove'), member: isFp, keepHead: isIdOrNull }, optional: ['keepHead'] },
-  // A shared-inbox message carries epoch and prev (the same sender's previous message there, null for its first).
-  msg: { fields: { inbox: isId, body: isBody, epoch: isInt(0), prev: isIdOrNull }, optional: ['epoch', 'prev'] },
-  // Closes an inbox (docs/protocol.md → Closing an inbox): the owner's shared Delete, or either party's personal Revoke,
-  // which names the other party (`to`) and the personal invite's record id (`invite`).
-  'inbox-delete': { fields: { kind: oneOf('personal', 'shared'), inbox: isId, nonce: isId, to: isFp, invite: isId }, optional: ['to', 'invite'] },
-  // A member leaving a shared inbox, to its owner; `epoch` is the leaver's current epoch.
-  'inbox-leave': { fields: { to: isFp, inbox: isId, epoch: isInt(0) } },
-};
+// Built from `WIRE.records.types`, in its order.
+const SCHEMA = Object.fromEntries(Object.entries(R.types).map(([type, spec]) => [type, {
+  fields: Object.fromEntries(Object.entries(spec.fields).map(([k, kind]) => [k, fieldCheck(kind)])),
+  ...(spec.optional ? { optional: spec.optional } : {}),
+}]));
 export const RECORD_TYPES = Object.keys(SCHEMA);
 
 const bad = (reason, detail) => ({ ok: false, reason, detail });
@@ -134,7 +133,7 @@ export function encodeRecord(identity, payload) {
   if (payload.signer !== identity.fp) throw new Error('the payload signer is not this identity');
   const payloadBytes = Buffer.from(JSON.stringify(payload), 'utf8');
   const envelope = {
-    v: 1,
+    v: R.ENVELOPE_VERSION,
     key: identity.publicRaw.toString('base64url'),
     payload: payloadBytes.toString('base64url'),
     sig: identity.sign(signedBytes(payloadBytes)).toString('base64url'),
@@ -164,7 +163,7 @@ function decodeUnsafe(bytes) {
   if (!env || typeof env !== 'object' || Array.isArray(env)) return bad('BAD_ENVELOPE', 'the envelope is not an object');
   const keys = Object.keys(env);
   if (keys.length !== ENVELOPE_KEYS.length || !ENVELOPE_KEYS.every((k, i) => keys[i] === k)) return bad('BAD_ENVELOPE', 'the envelope keys are not exactly v, key, payload, sig');
-  if (env.v !== 1) return bad('BAD_ENVELOPE', 'unknown envelope version');
+  if (env.v !== R.ENVELOPE_VERSION) return bad('BAD_ENVELOPE', 'unknown envelope version');
   const key = b64urlBytes(env.key);
   const payloadBytes = b64urlBytes(env.payload);
   const sig = b64urlBytes(env.sig);

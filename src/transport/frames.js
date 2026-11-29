@@ -1,20 +1,24 @@
 import { ANNOUNCE_MAX_BYTES, FP_RE, RECORD_MAX_BYTES } from '../records.js';
+import { WIRE } from '../wire.js';
 import { isRoute } from './index.js';
 
 // The TCP wire format (docs/protocol.md → TCP wire format): a 4-byte unsigned big-endian length, then that many
 // bytes of UTF-8 JSON, one object with a string field `t`. Every frame is checked against an exact schema for the
-// phase it arrives in. Pure: no sockets here.
+// phase it arrives in. Pure: no sockets here. What a hub needs (limits, the common and hub-link schemas, the hub
+// phases) is wire/spec.json's (`WIRE.frames`, `WIRE.hubLink`); the endpoint-only frames are defined here.
 
-export const TCP_HELLO_FRAME_MAX = 8 * 1024; // every frame before the session is ready
+const F = WIRE.frames;
+const H = WIRE.hubLink;
+export const TCP_HELLO_FRAME_MAX = F.TCP_HELLO_FRAME_MAX; // every frame before the session is ready
 export const TCP_FRAME_MAX = 1024 * 1024; // every frame after
 export const TCP_BATCH_BYTES = 512 * 1024; // record bytes a server packs into one `recs`
-export const TCP_MAX_IDENTITIES = 16; // ids in one `prove`; identities on one endpoint
+export const TCP_MAX_IDENTITIES = F.TCP_MAX_IDENTITIES; // ids in one `prove`; identities on one endpoint
 export const TCP_PULL_ROUTES_MAX = 512; // routes in one `pull`
-export const HELLO_VERSION = 2;
+export const HELLO_VERSION = F.HELLO_VERSION;
 // Who sends a `hello`: every install says `endpoint` (listener, dialer, hub client, inside hub streams); a hub says
 // `hub`. An outbound connection learns from the far end's hello which protocol it reached.
-export const HELLO_KINDS = ['endpoint', 'hub'];
-export const BYE_REASONS = ['PROOF', 'PROTOCOL', 'DUPLICATE', 'LIMIT', 'STOP'];
+export const HELLO_KINDS = F.HELLO_KINDS;
+export const BYE_REASONS = F.BYE_REASONS;
 
 // `code` is the `bye` reason the session closes with: LIMIT (a size limit) or PROTOCOL (anything else).
 export class FrameError extends Error {
@@ -60,8 +64,8 @@ export function createDecoder({ maxFrame }) {
 
 // ---- schemas ----
 
-const B64URL_RE = /^[A-Za-z0-9_-]*$/;
-const NONCE_RE = /^[0-9a-f]{64}$/;
+const B64URL_RE = new RegExp(WIRE.records.B64URL_RE);
+const NONCE_RE = new RegExp(F.NONCE_RE);
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const isFp = (v) => typeof v === 'string' && FP_RE.test(v);
 const isUint = (v) => Number.isSafeInteger(v) && v >= 0;
@@ -90,24 +94,75 @@ function ids(v) {
   });
 }
 
+// ---- field kinds: the vocabulary wire/spec.json's frame schemas are written in ----
+
+export const HUB_CHUNK_BYTES = H.HUB_CHUNK_BYTES; // raw tunneled bytes a client puts in one `data` frame
+export const HUB_DATA_MAX = Math.ceil((HUB_CHUNK_BYTES * 4) / 3); // base64url chars of one chunk
+export const HUB_FRAME_MAX = H.HUB_FRAME_MAX; // every hub-link frame after `ok`: one `data` at most
+export const HUB_CLOSE_REASONS = H.HUB_CLOSE_REASONS;
+
+const ENUMS = { BYE_REASONS, HUB_CLOSE_REASONS, HELLO_KINDS };
+const isStreamId = (v) => Number.isSafeInteger(v) && v > 0;
+const streamId = (parity) => (v) => (isStreamId(v) && (parity === undefined || v % 2 === parity) ? v : undefined);
+const announceBytes = (v) => bytesOf(v, 1, ANNOUNCE_MAX_BYTES, 'an announce');
+
+// kind → {parse(value) → the parsed value, `undefined` for a value the kind refuses; message(field) → why; transforms}.
+// `transforms` marks a kind whose parsed value differs from the wire value (bytes decoded). `ids` and the announce
+// kinds throw their own PROTOCOL errors.
+const KINDS = {
+  helloVersion: { parse: (v) => (v === HELLO_VERSION ? v : undefined), message: () => `hello needs v ${HELLO_VERSION}` },
+  nonce: { parse: (v) => (typeof v === 'string' && NONCE_RE.test(v) ? v : undefined), message: () => 'hello needs a 64-hex nonce' },
+  fp: { parse: (v) => (isFp(v) ? v : undefined), message: (k) => `${k} must be a fingerprint` },
+  ids: { parse: (v) => ids(v), transforms: true },
+  streamId: { parse: streamId(), message: () => 's must be a positive integer' },
+  oddStreamId: { parse: streamId(1), message: () => 's must be an odd positive integer' },
+  evenStreamId: { parse: streamId(0), message: () => 's must be an even positive integer' },
+  chunk: { parse: (v) => (typeof v === 'string' && v.length >= 1 && v.length <= HUB_DATA_MAX && B64URL_RE.test(v) ? v : undefined), message: () => `b must be 1–${HUB_DATA_MAX} base64url characters` },
+  announce: { parse: announceBytes, transforms: true },
+  announceOrNull: { parse: (v) => (v === null ? null : announceBytes(v)), transforms: true },
+};
+
+// A field's parser from its spec kind: a name from KINDS or `{oneOf: [...] | ENUM_NAME}`.
+function fieldOf(kind, name) {
+  if (typeof kind === 'string' && Object.hasOwn(KINDS, kind)) {
+    const { parse, message, transforms } = KINDS[kind];
+    return { transforms: !!transforms, parse: (v) => { const out = parse(v); return out === undefined ? bad(message(name)) : out; } };
+  }
+  if (kind && typeof kind === 'object' && kind.oneOf !== undefined) {
+    const values = typeof kind.oneOf === 'string' && Object.hasOwn(ENUMS, kind.oneOf) ? ENUMS[kind.oneOf] : kind.oneOf;
+    if (!Array.isArray(values)) throw new Error(`wire spec: unknown enum ${JSON.stringify(kind.oneOf)}`);
+    return { transforms: false, parse: (v) => (values.includes(v) ? v : bad(`${name} ${JSON.stringify(v)?.slice(0, 20)} is not expected here`)) };
+  }
+  throw new Error(`wire spec: unknown frame field kind ${JSON.stringify(kind)}`);
+}
+
+// `fields` (name → kind, in order) → [keys, check(frame) → parsed frame]: the frame has exactly `t` and the fields;
+// a frame holding a byte-decoded field comes back rebuilt in spec order, any other as itself.
+function schemaOf(fields) {
+  const parsers = Object.entries(fields).map(([k, kind]) => [k, fieldOf(kind, k)]);
+  const rebuild = parsers.some(([, p]) => p.transforms);
+  return [['t', ...Object.keys(fields)], (f) => {
+    const out = { t: f.t };
+    for (const [k, p] of parsers) out[k] = p.parse(f[k]);
+    return rebuild ? out : f;
+  }];
+}
+
 const route = (v) => (isRoute(v) ? v : bad('an invalid route'));
 const fromTo = (f) => { if (!isFp(f.from) || !isFp(f.to)) bad('from/to must be fingerprints'); };
 const reqId = (f) => { if (!isUint(f.id)) bad('id must be a non-negative integer'); };
 
-// A `hello` from a sender of one of `kinds`.
-const helloOf = (kinds) => [['t', 'v', 'nonce', 'kind'], (f) => {
-  if (f.v !== HELLO_VERSION || typeof f.nonce !== 'string' || !NONCE_RE.test(f.nonce)) bad(`hello needs v ${HELLO_VERSION} and a 64-hex nonce`);
-  return kinds.includes(f.kind) ? f : bad(`a hello of kind ${JSON.stringify(f.kind)?.slice(0, 20)} is not expected here`);
-}];
+// The common schemas (hello, ok, ping, pong, bye) as wire/spec.json defines them, in the [keys, check] form.
+const COMMON = Object.fromEntries(Object.entries(F.common).map(([t, spec]) => [t, schemaOf(spec.fields)]));
 
 // t → [keys, check(frame) → parsed frame]. `prove` differs by who sends it: the dialer names its target, or null
 // when it dials an address without knowing who is there.
 const SCHEMAS = {
   // An endpoint session talks only to another endpoint: a hub's hello is refused like any other bad frame.
-  hello: helloOf(['endpoint']),
+  hello: COMMON.hello,
   'prove-dial': [['t', 'target', 'ids'], (f) => (f.target === null || isFp(f.target) ? { t: f.t, target: f.target, ids: ids(f.ids) } : bad('target must be a fingerprint or null'))],
   'prove-accept': [['t', 'ids'], (f) => ({ t: f.t, ids: ids(f.ids) })],
-  ok: [['t'], (f) => f],
+  ok: COMMON.ok,
   rec: [['t', 'from', 'to', 'route', 'rec'], (f) => { fromTo(f); return { ...f, route: route(f.route), rec: recordBytes(f.rec) }; }],
   pull: [['t', 'id', 'from', 'to', 'routes'], (f) => {
     fromTo(f); reqId(f);
@@ -132,9 +187,9 @@ const SCHEMAS = {
     });
     return { ...f, routes };
   }],
-  ping: [['t'], (f) => f],
-  pong: [['t'], (f) => f],
-  bye: [['t', 'reason'], (f) => (BYE_REASONS.includes(f.reason) ? f : bad('unknown bye reason'))],
+  ping: COMMON.ping,
+  pong: COMMON.pong,
+  bye: COMMON.bye,
 };
 
 // The frame types each phase accepts. `prove-dial`: the acceptor waits for the dialer's proof; `prove-accept`:
@@ -161,67 +216,35 @@ function checked(obj, [keys, check]) {
   return check(obj);
 }
 
+// A hello from a sender of any known kind.
+const GREETING = schemaOf({ ...F.common.hello.fields, kind: { oneOf: 'HELLO_KINDS' } });
+
 // The first frame an outbound connection reads (greeting.js): a v2 `hello` of any known kind, nothing else. Its
 // `kind` says whether the far end is an endpoint or a hub. Throws FrameError PROTOCOL otherwise.
 export function parseGreeting(obj) {
   if (!isObj(obj) || obj.t !== 'hello') bad('the first frame is not a hello');
-  return checked(obj, helloOf(HELLO_KINDS));
+  return checked(obj, GREETING);
 }
 
 // ---- the hub link (docs/protocol.md → Hub link wire format) ----
 
-export const HUB_CHUNK_BYTES = 64 * 1024; // raw tunneled bytes a client puts in one `data` frame
-export const HUB_DATA_MAX = Math.ceil((HUB_CHUNK_BYTES * 4) / 3); // base64url chars of one chunk
-export const HUB_FRAME_MAX = 128 * 1024; // every hub-link frame after `ok`: one `data` at most
-export const HUB_CLOSE_REASONS = ['ABSENT', 'GONE', 'CLOSED', 'LIMIT'];
-
-const isStreamId = (v) => Number.isSafeInteger(v) && v > 0;
-const streamId = (f, parity) => {
-  if (!isStreamId(f.s) || (parity !== undefined && f.s % 2 !== parity)) bad(`s must be ${parity === 1 ? 'an odd' : parity === 0 ? 'an even' : 'a'} positive integer`);
-};
-const announceBytes = (v) => bytesOf(v, 1, ANNOUNCE_MAX_BYTES, 'an announce');
-const fpOf = (f) => { if (!isFp(f.fp)) bad('fp must be a fingerprint'); };
-const closeOf = (reasons) => [['t', 's', 'reason'], (f) => { streamId(f); return reasons.includes(f.reason) ? f : bad('unknown close reason'); }];
-
 const HUB_SCHEMAS = {
-  hello: helloOf(['endpoint']),
-  register: [['t', 'ids'], (f) => ({ t: f.t, ids: ids(f.ids) })],
-  ok: SCHEMAS.ok,
-  open: [['t', 's', 'to'], (f) => { streamId(f, 1); return isFp(f.to) ? f : bad('to must be a fingerprint'); }],
-  incoming: [['t', 's'], (f) => { streamId(f, 0); return f; }],
-  data: [['t', 's', 'b'], (f) => {
-    streamId(f);
-    if (typeof f.b !== 'string' || f.b.length < 1 || f.b.length > HUB_DATA_MAX || !B64URL_RE.test(f.b)) bad(`b must be 1–${HUB_DATA_MAX} base64url characters`);
-    return f;
-  }],
-  // A client's own signed announce (the hub checks it is signed by an fp this link registered).
-  announce: [['t', 'rec'], (f) => ({ t: f.t, rec: announceBytes(f.rec) })],
-  // The roster: `fp` is registered on another link, with that link's announce for it (null while none was given) …
-  peer: [['t', 'fp', 'rec'], (f) => { fpOf(f); return { t: f.t, fp: f.fp, rec: f.rec === null ? null : announceBytes(f.rec) }; }],
-  // … or no longer registered anywhere.
-  gone: [['t', 'fp'], (f) => { fpOf(f); return f; }],
-  ping: SCHEMAS.ping,
-  pong: SCHEMAS.pong,
-  bye: SCHEMAS.bye,
+  hello: COMMON.hello,
+  ...Object.fromEntries(Object.entries(H.frames).map(([t, spec]) => [t, schemaOf(spec.fields)])),
+  ok: COMMON.ok,
+  ping: COMMON.ping,
+  pong: COMMON.pong,
+  bye: COMMON.bye,
 };
 
 // role → phase → the frame types that side accepts. The hub waits for `register` after `hello`, the client for
 // `ok`; a frame meant for the other direction is refused like an unknown one. A client has no hello phase: its
 // greeting (greeting.js) read the hub's hello before the link was built.
-export const HUB_PHASES = {
-  hub: {
-    hello: ['hello', 'bye'],
-    register: ['register', 'bye'],
-    ready: ['open', 'data', 'close', 'announce', 'ping', 'pong', 'bye'],
-  },
-  client: {
-    ok: ['ok', 'bye'],
-    ready: ['incoming', 'data', 'close', 'peer', 'gone', 'ping', 'pong', 'bye'],
-  },
-};
+export const HUB_PHASES = H.phases;
 
 // A client closes a stream it is done with (CLOSED) or cannot buffer (LIMIT); ABSENT and GONE are the hub's word.
-const CLOSE_BY = { hub: closeOf(['CLOSED', 'LIMIT']), client: closeOf(HUB_CLOSE_REASONS) };
+const closeOf = (reasons) => schemaOf({ s: 'streamId', reason: { oneOf: reasons } });
+const CLOSE_BY = Object.fromEntries(Object.entries(H.closeReasonsBy).map(([role, reasons]) => [role, closeOf(typeof reasons === 'string' ? ENUMS[reasons] : reasons)]));
 
 // Validates a decoded hub-link frame received by `role` ('hub' | 'client') in `phase`, against its exact schema.
 // Resolves the frame (`register` ids and announce `rec` decoded to bytes); throws FrameError PROTOCOL otherwise.
