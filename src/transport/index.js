@@ -25,11 +25,29 @@ import { FP_RE, ID_RE } from '../records.js';
  * @property {(bytes: Uint8Array, opts: {route: Route, to: string[]}) => Promise<{delivered: string[], pending: string[]}>} send
  * @property {() => Promise<void>} sync                    pull now / ask online peers to catch up
  * @property {() => Promise<void>} stop
+ * @property {(offers: Offer[]) => void} setOffers        the full set of this install's own held files to make
+ *                                                         fetchable. Declarative like setInterest; called
+ *                                                         synchronously by the engine's file store (sometimes under
+ *                                                         the engine lock), so it only stores and schedules. An
+ *                                                         offer that leaves the set is withdrawn
+ * @property {(req: FileRequest) => AsyncIterable<Uint8Array>} fetchFile   the bytes of `req.sha256` from `req.from`
+ *                                                         (the message's signer, the only source) from `req.offset`,
+ *                                                         in order. Pulling the next chunk means the previous one is
+ *                                                         persisted (back-pressure); leaving the loop cancels. Throws
+ *                                                         CodedError FILE_WAITING (not reachable now, or not there
+ *                                                         yet: retry later) or FILE_ABSENT (the source answered that
+ *                                                         it does not serve it)
+ * @property {() => Object<string, {have: number, size: number, error: string|null}>} publishing   own offers not yet
+ *                                                         fully published, by sha256 (the file share's copy); {} where
+ *                                                         nothing is copied
  * @property {() => object} [stats]                       network mode only: listener, connections, sessions
  *                                                         (diagnostics; the engine reads it for display only)
  */
+/** @typedef {{route: Route, msg: string, sha256: string, size: number, path: string}} Offer
+ *  `path` is the local blob; `msg` the id of the message that cites it. */
+/** @typedef {{route: Route, from: string, msg: string, sha256: string, size: number, offset: number}} FileRequest */
 
-export const TRANSPORT_METHODS = ['start', 'setInterest', 'setAnnounce', 'send', 'sync', 'stop'];
+export const TRANSPORT_METHODS = ['start', 'setInterest', 'setAnnounce', 'send', 'sync', 'stop', 'setOffers', 'fetchFile', 'publishing'];
 
 // Throws unless `t` has the Transport shape: the engine calls this on every transport it is given.
 export function assertTransport(t) {

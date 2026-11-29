@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { createMcp } from '../src/mcp.js';
 import { decodeRecord } from '../src/records.js';
 import { createApp } from '../src/routes.js';
 import { createStore } from '../src/store.js';
+import { SHARE_FILES_DIR, SHARE_ROOT } from '../src/transport/fileShare.js';
 import { PAGE_HEADERS, listen, makeInstall, mcpCall, request, silentLog, syncAll, tmpDir } from './helpers.mjs';
 import { opener } from './netHelpers.mjs';
 import { freePort, settle as netSettle, waitFor } from './tcpHelpers.mjs';
@@ -68,8 +71,9 @@ async function networkNode(t, name, opts) {
 export async function world(t, kind, names) {
   const nodes = [];
   let settleUp;
+  let shareDir = null;
   if (kind === 'file-share') {
-    const shareDir = tmpDir('code-inbox-share-');
+    shareDir = tmpDir('code-inbox-share-');
     for (const name of names) nodes.push(await fileShareNode(t, shareDir, name));
     settleUp = (rounds = 2) => syncAll(nodes.filter((n) => n.up), rounds);
   } else {
@@ -85,6 +89,7 @@ export async function world(t, kind, names) {
   }
   const w = {
     kind,
+    shareDir,
     nodes,
     settle: settleUp,
     until: (cond, what) => waitFor(async () => { await settleUp(1); return cond(); }, what),
@@ -115,7 +120,8 @@ export async function personalInbox(w, a, b) {
 }
 
 // Everything of `inbox` in a data dir, as sorted "<file> <type>" lines (cursors by key): accepted, pending and
-// refused records, outbox entries, read cursors and pull cursors.
+// refused records, outbox entries, read cursors and pull cursors; and every file the data dir holds ("file blob",
+// "file partial": a world's files belong to the inbox under test).
 export async function holdings(dataDir, inbox) {
   const loaded = await createStore(dataDir, { log: silentLog }).load();
   const out = [];
@@ -130,6 +136,11 @@ export async function holdings(dataDir, inbox) {
   if (Object.hasOwn(loaded.cursors, inbox)) out.push('cursors');
   const pulls = await createStore(dataDir, { log: silentLog }).loadPullCursors();
   for (const routes of Object.values(pulls)) if (Object.hasOwn(routes, `inbox:${inbox}`)) out.push('pull-cursors');
+  for (const [dir, line] of [['blobs', 'file blob'], ['partial', 'file partial']]) {
+    let names = [];
+    try { names = fs.readdirSync(path.join(dataDir, 'files', dir)); } catch { /* none yet */ }
+    for (const _ of names) out.push(line);
+  }
   return out.sort();
 }
 
@@ -146,6 +157,7 @@ export async function refusedEverywhere(node, inbox, code) {
 // `node` holds nothing of `inbox` but `kept` (holdings lines): no inbox, directory row, invite, join request,
 // message to notify of, pending record, or agent access (INBOX_UNKNOWN).
 export async function assertGone(node, inbox, kept = []) {
+  await node.engine.settleFiles();
   const s = node.engine.state();
   assert.ok(!node.engine.listInboxes().some((b) => b.id === inbox), `${node.name}: listed`);
   assert.ok(!s.sharedInboxes.some((b) => b.id === inbox), `${node.name}: a directory row`);
@@ -166,3 +178,31 @@ export async function acceptedOf(node, inbox, type) {
 
 // The bodies of `inbox` that `node` reads, sorted.
 export const bodies = (node, inbox) => node.engine.messages(inbox).map((m) => m.body).sort();
+
+// `from` sends a small file to `inbox` and every node in `fetchers` requests it; resolves the message id once each
+// fetch is held (where the transport carries files) or waits for its sender (where it does not yet).
+export async function sendAndFetch(w, from, inbox, fetchers) {
+  const { id } = await from.engine.sendFile(inbox, { source: Readable.from([Buffer.from(`a file from ${from.name}`)]), name: 'note.txt' });
+  await from.engine.settleFiles();
+  await w.settle();
+  for (const n of fetchers) await n.engine.fetchFile(inbox, id);
+  for (const n of fetchers) {
+    await n.engine.settleFiles();
+    assert.ok(['held', 'waiting'].includes((await n.engine.fetchFile(inbox, id)).state), n.name);
+  }
+  return id;
+}
+
+// The files published on the share for `inbox`, by any writer (file-share worlds; [] elsewhere), once every running
+// node has settled its files and published.
+export async function sharedFilesOf(w, inbox) {
+  if (!w.shareDir) return [];
+  for (const n of w.nodes.filter((x) => x.up)) await n.engine.settleFiles();
+  await w.settle(1);
+  const out = [];
+  const dir = path.join(w.shareDir, SHARE_ROOT, SHARE_FILES_DIR, inbox);
+  let writers = [];
+  try { writers = fs.readdirSync(dir); } catch { /* none */ }
+  for (const fp of writers) for (const name of fs.readdirSync(path.join(dir, fp))) out.push(`${fp.slice(0, 8)}/${name}`);
+  return out;
+}

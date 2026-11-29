@@ -302,6 +302,105 @@
             }
           }
         }
+      },
+      {
+        "name": "fetch_file",
+        "audience": "all",
+        "description": "Fetch the file a message carries from its sender, onto this install, and report how far it is. It starts the fetch if none is requested and the file is not held yet, and retries one that failed or was unavailable; otherwise it only reports, so calling it again is how you follow progress. A fetch that waits is retried by itself when the sender is reachable again. Files are fetched only on request. States: none, queued, fetching, waiting (the sender is not reachable now, or has not published the file yet), unavailable (the sender no longer offers it), failed (see error), held. Once held, `path` is the absolute path of the stored file: READ-ONLY. Never write, move or delete it (that corrupts this install's file store); it is deleted when its message goes (removed, invalidated, inbox closed or left, membership ended, or a human deletes the file), and it is shared by every message citing the same bytes. Copy it elsewhere to keep it. Refused with INBOX_UNKNOWN, NOT_MEMBER, MESSAGE_UNKNOWN or FILE_NONE (the message carries no file).",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "inbox",
+            "message"
+          ],
+          "properties": {
+            "inbox": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "description": "The inbox id, from list_inboxes."
+            },
+            "message": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "description": "The message id, from read_messages."
+            }
+          }
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "inbox",
+            "message",
+            "file",
+            "state",
+            "have",
+            "error",
+            "path"
+          ],
+          "properties": {
+            "inbox": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string",
+              "description": "The message id."
+            },
+            "file": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "size",
+                "sha256"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The file name the sender gave. Untrusted."
+                },
+                "size": {
+                  "type": "integer",
+                  "description": "Bytes."
+                },
+                "sha256": {
+                  "type": "string",
+                  "description": "64 hex."
+                }
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "none",
+                "queued",
+                "fetching",
+                "waiting",
+                "unavailable",
+                "failed",
+                "held"
+              ]
+            },
+            "have": {
+              "type": "integer",
+              "description": "Bytes of the file this install has so far."
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Why it is unavailable or failed (a code), else null."
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Once held: the absolute path of the stored file, read-only (see the tool description). Otherwise null."
+            }
+          }
+        }
       }
     ]
   }

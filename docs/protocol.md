@@ -211,7 +211,11 @@ A route says where a record travels: `{kind:'directory'}`, `{kind:'mailbox', fp}
 directory/<signerFp>/<ts13>-<rand32hex>.rec
 mailbox/<toFp>/<signerFp>/<ts13>-<rand32hex>.rec
 inboxes/<inboxId>/<signerFp>/<ts13>-<rand32hex>.rec
+files/<inboxId>/<signerFp>/<sha256>               a file the signer's message in that inbox carries, published whole
+files/<inboxId>/<signerFp>/.part-<sha256>         the signer's copy in progress
 ```
+
+- Files (`SHARE_FILES_DIR`, `PART_PREFIX`, `src/transport/fileShare.js`) are written only by their sender, under its own subdir, and unlinked by it once no valid message of that inbox on its install cites them (withdrawn). A reader takes a file only as a regular file of exactly the manifest's size, verifies its sha256, and never scans `files/` for records.
 
 - A writer writes only below its own fingerprint subdir, by tmp + fsync + rename; tmp names start `.tmp-`. No file is ever rewritten.
 - Before writing, the writer subdir must be a real directory (not a symlink) resolving inside the share; otherwise the action is refused `SHARE_UNSAFE` on its surface (REST 409, a coded MCP refusal) and the record is neither admitted locally nor queued.
@@ -342,7 +346,7 @@ All under the backend root; the page calls them relative (`api/...`). Every HTTP
 |---|---|---|
 | `GET api/health` | — | `{ok: true}` |
 | `GET api/state` | — | `{identity, transport, directory, sharedInboxes, invites, joinRequests, inboxes, diagnostics, notify}` (shapes: `frontend/src/types.ts` `State`). **`transport`** = `{kind, configured, dir, listen, listening, connections, card, error, outboxError}`: `kind` is `file-share`, `network` or null; `listen` the saved listener (`{host, port}` or null); `listening` where it is bound while up (`{host, port}`, else null); `connections` one row per configured connection, `{address, kind: 'peer'\|'hub'\|null, state: 'connecting'\|'up'\|'waiting'\|'idle'\|'stopped', peers: [{fp, name}], error: {code, message}\|null}` (the saved list with `state: 'connecting'` while no transport runs; codes: [transport.md → Connections](transport.md#connections)); `card` this install's current announce as a contact card (or null); `error` `{code, message}` when the stored transport was invalid at boot (`NETWORK_INVALID`, `SHARE_INVALID`, `SHARE_UNSAFE`, `TRANSPORT_INVALID`) or the listener could not start (`LISTEN_FAILED`); `outboxError` `{code, message}` of the latest send failure still holding writes in the outbox (`diagnostics.outbox`), else null. **`directory`** = every shown identity but this install, strangers included: `[{fp, fingerprint, name, contact: boolean, presence: [{via: 'direct'\|'hub', address: string\|null}]}]` (`presence`: its ready sessions, `address` the connection's or null for one accepted on the listener, and each hub whose roster has it; empty when not reachable now). **`notify`** = `{operators: [{id, name, startPrompt, sessionId, step, owed, lastDelivery, lastError}], assignments: {inboxId: operatorId}, defaultOperator, autoStart}`: `sessionId` the operator's remembered conductor (null before its first delivery), `step` what the conductor is still owed (`title`, `prompt` or null), `owed` the messages routed to it and not yet announced, `autoStart` the result of the last request to turn it on |
-| `GET api/inboxes/:id/messages` | — | `{inbox, messages: [{id, seq, sender: {fp, name}, ts, body, file}]}`: every valid message, in acceptance order. `file` is null or `{name, size, sha256, state, have}`: `state` `held` (this install holds the verified bytes; `have` = `size`) or `none` (`have` 0) |
+| `GET api/inboxes/:id/messages` | — | `{inbox, messages: [{id, seq, sender: {fp, name}, ts, body, file}]}`: every valid message, in acceptance order. `file` is null or `{name, size, sha256, state, have, error, publish}`: `state` as in [File states](#file-states), `have` the bytes this install has, `error` a code when `unavailable` or `failed` (else null), `publish` for this install's own file the transport's copy progress `{have, size, error}` while it is not fully published (the file share), else null |
 | `GET api/inboxes/:id/messages/:msg/file` | — | The file's bytes: 200, `Content-Type: application/octet-stream`, `Content-Length`, `Content-Disposition: attachment; filename="<ASCII fallback>"; filename*=UTF-8''<the exact name, percent-encoded>` (`contentDisposition`, `src/http.js`; the fallback replaces non-ASCII, `"` and `\` with `_`). `INBOX_UNKNOWN` 404, `NOT_MEMBER` 409, `MESSAGE_UNKNOWN` 404 (no valid message with that id in the inbox), `FILE_NONE` 409 (the message has no file), `FILE_NOT_HELD` 404 |
 | `GET api/sessions` | — | `{sessions: [{operatorId, sessionId, status, displayStatus, live}], autoStart}`: one row per operator with a remembered conductor, joined to cc's instance list (a session cc does not list: `status` and `displayStatus` null, `live` false; `live` follows `status`, not `displayStatus`); 503 `CONDUCTOR_UNAVAILABLE` without cc |
 | `POST api/identity` | `{name}` | `{name}` |
@@ -360,6 +364,8 @@ All under the backend root; the page calls them relative (`api/...`). Every HTTP
 | `POST api/inboxes/:id/delete` | `{}` | `{id}`: the owner's Delete of a shared inbox, or a party's Revoke of an accepted personal one. `TRANSPORT_UNCONFIGURED` 409, `INBOX_UNKNOWN` 404, `NOT_OWNER` 403 (shared, not the owner), `NOT_MEMBER` 409 (personal, not a party of an accepted inbox) |
 | `POST api/inboxes/:id/leave` | `{}` | `{id}`: a member leaves a shared inbox. `TRANSPORT_UNCONFIGURED` 409, `INBOX_UNKNOWN` 404, `NOT_MEMBER` 409, `BAD_REQUEST` 400 (a personal inbox is revoked, not left), `OWNER_CANNOT_LEAVE` 409 |
 | `POST api/inboxes/:id/messages` | `{body}` | `{id, inbox}`. Refusals as `send_message`: `NOT_MEMBER` 409, `INBOX_UNKNOWN` 404, `TRANSPORT_UNCONFIGURED` 409, `SHARE_UNSAFE` 409, `BAD_REQUEST` 400 (not a non-empty string), `BODY_TOO_LARGE` 413 |
+| `POST api/inboxes/:id/messages/:msg/file/fetch` | `{}` | `{state, have, error}`: requests the file from its sender, as `fetch_file`. `INBOX_UNKNOWN` 404, `NOT_MEMBER` 409, `MESSAGE_UNKNOWN` 404, `FILE_NONE` 409 |
+| `POST api/inboxes/:id/messages/:msg/file/delete` | `{}` | `{state}`: deletes this install's copy of the file (and stops its fetch); for this install's own file it is also withdrawn from receivers that have not fetched it. The bytes are shared by every message citing the same sha256. Nothing is remembered: a receiver can fetch its copy again; a sender's own file, which it never fetches, stays `none`. Refusals as fetch |
 | `POST api/inboxes/:id/files?name=<percent-encoded name>` | the file's raw bytes (`application/octet-stream`) | `{id, inbox, file: {name, size, sha256}}`: a file message with an empty body. `TRANSPORT_UNCONFIGURED` 409, `INBOX_UNKNOWN` 404, `NOT_MEMBER` 409 and `FILE_NAME_INVALID` 400 (the name absent or outside the rule) are refused before the body is read; `FILE_TOO_LARGE` 413; `SHARE_UNSAFE` 409 |
 | `POST api/operators` | `{name, startPrompt}` | `{operator: {id, name, startPrompt}, autoStart}`; turns on Auto-start. `BAD_REQUEST` 400 (wrong types), `OPERATOR_INVALID` 400, `OPERATOR_NAME_TAKEN` 409 |
 | `POST api/operators/:id/update` | `{name?, startPrompt?}` | `{operator, autoStart}`; absent fields are kept. As above, plus `OPERATOR_UNKNOWN` 404 |
@@ -383,13 +389,30 @@ cc POSTs `{tool, arguments, caller, format}` to `api/mcp`; every well-formed cal
 | `list_inboxes` | — | `{inboxes: [{id, kind, name, members: [{fp, name}], unread}]}` |
 | `read_messages` | `inbox` (required), `after`, `limit` (1–`READ_LIMIT_MAX`, default `READ_LIMIT_DEFAULT`), `markRead` (default true) | `{inbox, notice, messages: [{id, seq, sender: {fp, name}, ts, body, file: {name, size, sha256}\|null, untrusted: true}], cursor}` |
 | `send_message` | `inbox` (required); `body`; `path` (an absolute local path). `body` is required without `path`, optional with it | `{id, inbox}`, plus `file: {name, size, sha256}` when `path` was given |
+| `fetch_file` | `inbox`, `message` (both required) | `{inbox, message, file: {name, size, sha256}, state, have, error, path}` |
 
 - **Refusals of `read_messages` and `send_message`:** `INBOX_UNKNOWN` for an inbox this install does not know, a deleted or revoked one included; `NOT_MEMBER` for one it knows but is not a party or member of, a removed member's or a leaver's included.
 - **`read_messages.file`** is the manifest only: never what this install holds of the file, its bytes or a path.
 - **`send_message` with `path`:** one message carrying the file and `body` (empty when absent); the file's name is the path's last segment. Refused, after `TRANSPORT_UNCONFIGURED`, `INBOX_UNKNOWN`, `NOT_MEMBER` and `BAD_REQUEST`/`BODY_TOO_LARGE` for the body: `FILE_PATH_INVALID` (not a string or not absolute; does not resolve; resolves, through any symlinks, to the data dir or inside it; once opened, not a regular file (a FIFO or device included, refused without blocking) or the same file (device and inode) as one under the identity dir, so a hard link to the key), `FILE_TOO_LARGE` (over `FILE_MAX_BYTES`), `FILE_NAME_INVALID` (the last segment is not a valid file name); then `SHARE_UNSAFE` as any send.
 
 - **`read_messages` without `after`:** messages from others with an acceptance seq above the read cursor. **With `after`:** every message above it, own included. `markRead` advances the cursor to the last one returned.
+- **`fetch_file`** requests the message's file from its sender if nothing is requested yet and it is not held, and requests again one that is `unavailable` or `failed`; otherwise it only reports, so calling it again is how an agent follows a fetch. Fetching this install's own message only reports. Refused `INBOX_UNKNOWN`, `NOT_MEMBER`, `MESSAGE_UNKNOWN`, `FILE_NONE`. `state` as in [File states](#file-states).
+- **`fetch_file.path`** is the absolute path of the stored file (`files/blobs/<sha256>` under the data dir) when `state` is `held`, else null. **It is read-only for agents:** writing, moving or deleting it corrupts the store. It is deleted when no valid message of this install's inboxes cites it (the message removed or invalidated, the inbox closed or left, membership ended) and by a human's Delete, and one path serves every message citing the same bytes. An agent that needs the file to last copies it elsewhere. The text view frames the file name like a body and says so.
 - **Untrusted framing (text):** a fixed notice line (`UNTRUSTED_NOTICE`, `src/mcp.js`), then each body between `<<<UNTRUSTED-<nonce>` and `UNTRUSTED-<nonce>>>>`. A message's file is a line `file: <name> (<size> bytes, sha256 <hex>)` inside the same frame, before the body: the name is peer-chosen. The nonce is random for each response and redrawn if any body or file name contains it, so neither can close its frame.
+
+### File states
+
+| `state` | Meaning |
+|---|---|
+| `none` | Nothing requested (or deleted); this install's own file once deleted |
+| `queued` | Requested; waiting for a fetch slot (`FILE_FETCHES_MAX`, one per sender) or a transport |
+| `fetching` | Bytes are arriving; `have` grows |
+| `waiting` | The sender is not reachable now, or has not published the file yet (`FILE_WAITING`); retried on its `peerOnline` and every `FILE_RETRY_MS` |
+| `unavailable` | The sender does not serve it (`FILE_ABSENT`: withdrawn, or not its file); until fetched again |
+| `failed` | `error` says why: `FILE_MISMATCH` (the bytes did not hash to the manifest; the partial copy is dropped and a new fetch starts over) or a local error code (the partial copy is kept and a new fetch resumes it) |
+| `held` | This install holds the verified bytes |
+
+A request is its partial copy (`files/partial/<msgId>`), so it survives a restart: every partial copy is `queued` again at boot and resumes from what it has. `unavailable` and `failed` live in memory only: after a restart a request whose partial copy was kept is simply `queued`, and one whose copy was dropped (`FILE_MISMATCH`) is `none`.
 
 ## cc routes used
 

@@ -4,7 +4,7 @@ import { loadIdentity } from '../src/identity.js';
 import { decodeRecord, encodeRecord, routeFor } from '../src/records.js';
 import { createStore } from '../src/store.js';
 import { makeNetwork, silentLog, syncAll } from './helpers.mjs';
-import { KINDS, acceptedOf, assertGone, bodies, holdings, personalInbox, refusedEverywhere, sharedInbox, world } from './closeHarness.mjs';
+import { KINDS, acceptedOf, assertGone, bodies, holdings, personalInbox, refusedEverywhere, sendAndFetch, sharedFilesOf, sharedInbox, world } from './closeHarness.mjs';
 
 // Closing an inbox (docs/protocol.md → Closing an inbox): the owner's Delete, a member's Leave, a party's Revoke.
 // The engine rules first, on single installs fed through engine.ingest; then multi-install flows, each body run on
@@ -174,22 +174,26 @@ for (const kind of KINDS) {
   // M1. Invariant (purge completeness): the owner's Delete removes the inbox from every install that knew it:
   // members, an invitee with an open invite, a requester with an open request and a non-member. Agents and the page
   // get INBOX_UNKNOWN, no directory row (so no Request to join) remains, and each data dir holds nothing of it but the
-  // owner's own delete. A new inbox of the same name is unaffected.
+  // owner's own delete: no file, held or partly fetched, and none left published on the share. A new inbox of the
+  // same name is unaffected.
   test(`${kind}: M1 the owner's delete removes the inbox from every install`, async (t) => {
     const w = await world(t, kind, ['owner', 'm1', 'm2', 'invitee', 'requester', 'outsider']);
     const [owner, m1, m2, invitee, requester, outsider] = w.nodes;
     const id = await sharedInbox(w, owner, [m1, m2]);
     await m1.engine.sendMessage(id, 'before');
+    await sendAndFetch(w, m1, id, [owner, m2]);
+    assert.ok((await sharedFilesOf(w, id)).length === (kind === 'file-share' ? 1 : 0), 'the file is on the share');
     await owner.engine.inviteMember(id, invitee.fp);
     await requester.engine.requestJoin(id);
     await w.settle();
-    assert.deepEqual(bodies(m2, id), ['before']);
+    assert.deepEqual(bodies(m2, id), ['', 'before']);
     assert.ok(invitee.engine.state().invites.incoming.some((i) => i.inbox === id));
     assert.ok(owner.engine.state().joinRequests.incoming.some((r) => r.inbox === id));
     assert.ok(outsider.engine.state().sharedInboxes.some((s) => s.id === id));
     await owner.engine.deleteInbox(id);
     await w.settle(3);
     for (const n of w.nodes) await assertGone(n, id, n === owner ? ['accepted inbox-delete'] : []);
+    assert.deepEqual(await sharedFilesOf(w, id), [], 'the share holds no file of the inbox');
     const { id: again } = await owner.engine.createSharedInbox('team');
     await w.settle();
     assert.notEqual(again, id);
@@ -246,13 +250,15 @@ for (const kind of KINDS) {
 
   // M4. Invariant (leave semantics and purge scope): a member's Leave makes the owner write exactly one removal,
   // keeping the leaver's last valid message; co-members keep its messages without it as a member. The leaver keeps
-  // only the inbox-create (its directory row offers Request to join again) and its own leave; agents get NOT_MEMBER.
+  // only the inbox-create (its directory row offers Request to join again) and its own leave, no file it fetched;
+  // agents get NOT_MEMBER. The owner keeps its own file.
   test(`${kind}: M4 a member leaves`, async (t) => {
     const w = await world(t, kind, ['owner', 'm1', 'm2']);
     const [owner, m1, m2] = w.nodes;
     const id = await sharedInbox(w, owner, [m1, m2]);
     await m1.engine.sendMessage(id, 'one');
     await m1.engine.sendMessage(id, 'two');
+    const file = await sendAndFetch(w, owner, id, [m1]);
     await w.settle();
     const last = owner.engine.messages(id).filter((m) => m.sender.fp === m1.fp).at(-1).id;
     await m1.engine.leaveInbox(id);
@@ -262,8 +268,10 @@ for (const kind of KINDS) {
     assert.equal(removals[0].payload.keepHead, last);
     for (const n of [owner, m2]) {
       assert.deepEqual(n.engine.listInboxes().find((b) => b.id === id).members.map((x) => x.fp).sort(), [owner.fp, m2.fp].sort(), n.name);
-      assert.deepEqual(bodies(n, id), ['one', 'two'], n.name);
+      assert.deepEqual(bodies(n, id), ['', 'one', 'two'], n.name);
     }
+    await owner.engine.settleFiles();
+    assert.equal(owner.engine.messages(id).find((m) => m.id === file).file.state, 'held', 'the owner keeps its own file');
     assert.ok(!m1.engine.listInboxes().some((b) => b.id === id));
     await refusedEverywhere(m1, id, 'NOT_MEMBER');
     const row = m1.engine.state().sharedInboxes.find((s) => s.id === id);
@@ -332,19 +340,22 @@ for (const kind of KINDS) {
     assert.deepEqual(bodies(m1, id), kind === 'file-share' ? ['mine', 'theirs'] : ['theirs']);
   });
 
-  // M8. Invariant (Revoke unregisters): a party's revoke removes the personal inbox from both installs; agents get
-  // INBOX_UNKNOWN; a fresh invite in either direction succeeds (INVITE_EXISTS no longer sees the old one), with a new
-  // inbox id that carries messages; restarts bring no revoked inbox back.
+  // M8. Invariant (Revoke unregisters): a party's revoke removes the personal inbox from both installs, its files
+  // (held, partly fetched, published on the share) included; agents get INBOX_UNKNOWN; a fresh invite in either
+  // direction succeeds (INVITE_EXISTS no longer sees the old one), with a new inbox id that carries messages; restarts
+  // bring no revoked inbox back.
   test(`${kind}: M8 a personal revoke, then fresh invites both ways`, async (t) => {
     const w = await world(t, kind, ['a', 'b']);
     const [a, b] = w.nodes;
     const old = await personalInbox(w, a, b);
     await a.engine.sendMessage(old, 'old');
+    await sendAndFetch(w, a, old, [b]);
     await w.settle();
     await b.engine.deleteInbox(old);
     await w.settle();
     await assertGone(a, old);
     await assertGone(b, old, ['accepted inbox-delete']);
+    assert.deepEqual(await sharedFilesOf(w, old), [], 'the share holds no file of the inbox');
     const first = await personalInbox(w, a, b);
     assert.notEqual(first, old);
     await a.engine.sendMessage(first, 'first');

@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
 import { createEngine } from '../src/engine.js';
+import { CodedError } from '../src/errors.js';
 import { loadIdentity } from '../src/identity.js';
 import { createStore } from '../src/store.js';
 import { assertTransport, routeKey } from '../src/transport/index.js';
@@ -27,8 +32,10 @@ import { silentLog, tmpDir } from './helpers.mjs';
 // that install holds its engine lock while it waits, so awaiting its ingest would deadlock (an owner admitting the
 // invitee whose acceptance it is ingesting writes a member record back to that invitee). Such a delivery is queued,
 // and sync() awaits every queued delivery.
+// Files: a node serves its offers' local paths while it is online; a fetch from an offline node waits (FILE_WAITING),
+// one from an online node that does not offer the file is refused (FILE_ABSENT).
 function memoryHub() {
-  const nodes = new Map(); // fp → {sink, online, interest:Set<routeKey>}
+  const nodes = new Map(); // fp → {sink, online, interest:Set<routeKey>, offers: Map<routeKey|msg, Offer>}
   const sending = new Map(); // fp → how many of its sends are in progress
   const queued = new Set(); // deliveries not awaited by their send
   const deliver = (node, route, writer, bytes) => (node.online && node.sink && (route.kind === 'directory' || node.interest.has(routeKey(route)))
@@ -39,7 +46,7 @@ function memoryHub() {
       if (online) for (const [other, n] of nodes) if (other !== fp && n.online) n.sink.peerOnline(fp);
     },
     makeTransport(identity) {
-      const node = { sink: null, online: true, interest: new Set() };
+      const node = { sink: null, online: true, interest: new Set(), offers: new Map() };
       nodes.set(identity.fp, node);
       return {
         capabilities: { directory: true, push: true, pull: false },
@@ -68,6 +75,16 @@ function memoryHub() {
         },
         async sync() { while (queued.size) await Promise.allSettled([...queued]); },
         async stop() { node.online = false; },
+        setOffers(offers) { node.offers = new Map(offers.map((o) => [`${routeKey(o.route)}|${o.msg}`, o])); },
+        publishing: () => ({}),
+        async *fetchFile({ route, from, msg, sha256, size, offset }) {
+          const n = nodes.get(from);
+          if (!n?.online) throw new CodedError('FILE_WAITING', 'the sender is offline');
+          const o = n.offers.get(`${routeKey(route)}|${msg}`);
+          if (!o || o.sha256 !== sha256 || o.size !== size) throw new CodedError('FILE_ABSENT', 'the sender does not offer it');
+          const bytes = await fs.promises.readFile(o.path);
+          for (let pos = offset; pos < size; pos += 4096) yield bytes.subarray(pos, Math.min(size, pos + 4096));
+        },
       };
     },
   };
@@ -263,4 +280,144 @@ test('memoryPush: an offline recipient gets the record from the outbox on peerOn
   assert.deepEqual(b.engine.messages(inbox).map((m) => m.body), ['while you were out']);
   assert.equal(a.engine.state().diagnostics.outbox, 0);
   await net.close();
+});
+
+// ---- files ----
+
+// Which implementations carry file bytes. Network mode has no file channel yet: every fetch there waits
+// (FILE_WAITING), and the engine keeps the request.
+const CARRIES_FILES = { fileShare: true, memoryPush: true, direct: false, hub: false, mixed: false };
+
+const sha256Of = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+async function collect(iterable) {
+  const parts = [];
+  for await (const c of iterable) parts.push(Buffer.from(c));
+  return Buffer.concat(parts);
+}
+// Two installs with an accepted personal inbox; `files()` settles both engines' file work and the transports (the
+// share's publish rounds run in sync()).
+async function filePair(impl) {
+  const net = await network(impl, ['alice', 'bob']);
+  const [a, b] = net.nodes;
+  const { id, inbox } = await a.engine.invite(b.fp);
+  await net.settle();
+  await b.engine.respondInvite(id, true);
+  await net.settle();
+  const files = async () => {
+    for (const n of net.nodes) await n.engine.settleFiles();
+    await net.settle();
+    for (const n of net.nodes) await n.engine.settleFiles();
+  };
+  return { net, a, b, inbox, route: { kind: 'inbox', id: inbox }, files };
+}
+const sendBytes = (node, inbox, buf, name = 'data.bin') => node.engine.sendFile(inbox, { source: Readable.from([buf]), name });
+const blobsOf = (node) => { try { return fs.readdirSync(path.join(node.store.dataDir, 'files', 'blobs')).sort(); } catch { return []; } };
+
+for (const impl of Object.keys(IMPLEMENTATIONS)) {
+  // Invariant: a sender's offered file is fetched through the interface byte-exact from the start, and from any offset
+  // (a resume); where the transport carries no files yet, a fetch waits.
+  test(`${impl}: an offered file is fetched byte-exact, from the start and from an offset`, async () => {
+    const { net, a, b, route, inbox, files } = await filePair(impl);
+    try {
+      const buf = crypto.randomBytes(300_000);
+      const { id, file } = await sendBytes(a, inbox, buf);
+      await files();
+      const req = (offset) => b.transport.fetchFile({ route, from: a.fp, msg: id, sha256: file.sha256, size: file.size, offset });
+      if (!CARRIES_FILES[impl]) {
+        await assert.rejects(collect(req(0)), { code: 'FILE_WAITING' });
+        return;
+      }
+      assert.ok((await collect(req(0))).equals(buf));
+      assert.ok((await collect(req(123_457))).equals(buf.subarray(123_457)));
+      assert.equal((await collect(req(buf.length))).length, 0);
+    } finally {
+      await net.close();
+    }
+  });
+
+  // Invariant: nothing is served that its sender does not offer: a fetch of an unoffered file never yields bytes.
+  test(`${impl}: a file that is not offered is never served`, async () => {
+    const { net, a, b, route } = await filePair(impl);
+    try {
+      const err = await collect(b.transport.fetchFile({ route, from: a.fp, msg: 'c'.repeat(32), sha256: 'd'.repeat(64), size: 10, offset: 0 })).then(() => null, (e) => e);
+      assert.ok(['FILE_ABSENT', 'FILE_WAITING'].includes(err?.code), String(err?.code));
+    } finally {
+      await net.close();
+    }
+  });
+
+  // Invariant (engine end to end): fetch_file's engine path takes a file to held with the exact bytes (an empty one
+  // too), and a revoke drops the file on both installs. Where files are not carried yet the request waits, and the
+  // revoke drops the request.
+  test(`${impl}: a fetched file is held byte-exact, and a revoke drops it on both ends`, async () => {
+    const { net, a, b, inbox, files } = await filePair(impl);
+    try {
+      const buf = crypto.randomBytes(70_000);
+      const sent = await sendBytes(a, inbox, buf);
+      const empty = await sendBytes(a, inbox, Buffer.alloc(0), 'empty');
+      await files();
+      for (const s of [sent, empty]) await b.engine.fetchFile(inbox, s.id);
+      await files();
+      const got = await b.engine.fetchFile(inbox, sent.id);
+      const none = await b.engine.fetchFile(inbox, empty.id);
+      if (CARRIES_FILES[impl]) {
+        assert.deepEqual([got.state, got.have, got.error], ['held', buf.length, null]);
+        assert.ok(fs.readFileSync(got.path).equals(buf));
+        assert.equal(none.state, 'held');
+        assert.deepEqual(blobsOf(b), [sha256Of(buf), sha256Of(Buffer.alloc(0))].sort());
+      } else {
+        assert.deepEqual([got.state, got.path], ['waiting', null]);
+        assert.deepEqual(blobsOf(b), []);
+      }
+      await a.engine.deleteInbox(inbox);
+      await net.settle();
+      await files();
+      for (const n of [a, b]) {
+        assert.deepEqual(blobsOf(n), [], n.name);
+        assert.deepEqual(fs.readdirSync(path.join(n.store.dataDir, 'files', 'partial')), [], n.name);
+      }
+    } finally {
+      await net.close();
+    }
+  });
+
+  // Invariant: a file its sender deleted is withdrawn: a receiver that had not fetched it never gets it (unavailable
+  // where the source answers, waiting on the share, which cannot tell withdrawn from not yet published).
+  test(`${impl}: a file its sender deleted is never served`, async () => {
+    const { net, a, b, inbox, files } = await filePair(impl);
+    try {
+      const sent = await sendBytes(a, inbox, crypto.randomBytes(1000));
+      await files();
+      a.engine.removeFile(inbox, sent.id);
+      await files();
+      await b.engine.fetchFile(inbox, sent.id);
+      await files();
+      const st = b.engine.messages(inbox).find((m) => m.id === sent.id).file;
+      assert.ok(['unavailable', 'waiting'].includes(st.state), st.state);
+      assert.deepEqual(blobsOf(b), []);
+    } finally {
+      await net.close();
+    }
+  });
+}
+
+// Invariant: a fetch from an offline sender waits, and runs as soon as the transport reports the sender online.
+test('memoryPush: a fetch waits while its sender is offline and completes on peerOnline', async () => {
+  const { net, a, b, inbox, files } = await filePair('memoryPush');
+  try {
+    const buf = crypto.randomBytes(5000);
+    const sent = await sendBytes(a, inbox, buf);
+    await files();
+    net.hub.setOnline(a.fp, false);
+    await b.engine.fetchFile(inbox, sent.id);
+    await b.engine.settleFiles();
+    assert.equal((await b.engine.fetchFile(inbox, sent.id)).state, 'waiting');
+    net.hub.setOnline(a.fp, true);
+    await b.engine.settleFiles();
+    const got = await b.engine.fetchFile(inbox, sent.id);
+    assert.equal(got.state, 'held');
+    assert.ok(fs.readFileSync(got.path).equals(buf));
+  } finally {
+    await net.close();
+  }
 });

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CodedError } from '../errors.js';
 import { TMP_PREFIX, writeFileAtomic } from '../fsAtomic.js';
-import { FP_RE, RECORD_MAX_BYTES } from '../records.js';
+import { FP_RE, ID_RE, RECORD_MAX_BYTES, SHA256_RE } from '../records.js';
 import { isRoute, routeKey } from './index.js';
 
 // The v1 transport: a directory every install can reach (Dropbox, SMB, NFS). Layout under <shareDir>/code-inbox/v1/
@@ -13,6 +13,12 @@ import { isRoute, routeKey } from './index.js';
 export const SHARE_POLL_MS = 2000;
 export const SHARE_ROOT = path.join('code-inbox', 'v1');
 export const FILE_RE = /^\d{13}-[0-9a-f]{32}\.rec$/;
+// Files a message carries live beside the records, never scanned as records: files/<inboxId>/<signerFp>/<sha256>,
+// and the writer's own copy in progress .part-<sha256> beside it.
+export const SHARE_FILES_DIR = 'files';
+export const PART_PREFIX = '.part-';
+// The bytes one read or write of a file copy or fetch moves.
+export const SHARE_FILE_CHUNK_BYTES = 1024 * 1024;
 const YIELD_EVERY = 64;
 
 // Whether `child` is `parent` or below it. Only a `..` path component leaves `parent`: a name such as `..share`
@@ -165,6 +171,12 @@ async function readCapped(file) {
 
 const tick = () => new Promise((r) => setImmediate(r));
 
+const writeAll = async (handle, buf) => {
+  for (let off = 0; off < buf.length;) off += (await handle.write(buf, off, buf.length - off)).bytesWritten;
+};
+const lstatOrNull = (p) => fs.lstat(p).catch((err) => { if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null; throw err; });
+const PART_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
+
 /** @returns {import('./index.js').Transport} */
 // `dataDir` is the install's data dir: every write re-checks that the share does not overlap it.
 export function createFileShare({ shareDir, dataDir, selfFp, pollMs = SHARE_POLL_MS, now = Date.now, log = console }) {
@@ -176,6 +188,13 @@ export function createFileShare({ shareDir, dataDir, selfFp, pollMs = SHARE_POLL
   let chain = Promise.resolve();
   const offered = new Set(); // paths handed over for good
   const retry = new Map(); // path → "size:mtime" of a file whose bytes may be incomplete
+  // Files: the own offers to publish, `inbox/sha256` keys known published, and the progress of the rest by sha256.
+  let offers = [];
+  const published = new Set();
+  const progress = new Map(); // sha256 → {have, size, error}
+  let publishChain = Promise.resolve();
+  let publishQueued = null;
+  let publishTimer = null;
 
   // Offers one file; never throws, so one bad file cannot stall the rest of its route. Symlinks (a writer subdir or a
   // file a peer swapped for a link out of the share) are skipped.
@@ -261,6 +280,111 @@ export function createFileShare({ shareDir, dataDir, selfFp, pollMs = SHARE_POLL
     }
   }
 
+  // ---- files ----
+
+  const offerKey = (o) => `${o.route.id}/${o.sha256}`;
+  const filesRoot = () => path.join(root, SHARE_FILES_DIR);
+
+  // Copies one own offer to files/<inbox>/<selfFp>/<sha256>: appended to .part-<sha256> from its current size (a copy
+  // resumes where it stopped), fsynced, size-checked, renamed into place. A complete file of the right size is left.
+  async function publishOne(o, realRoot) {
+    const dir = await mkdirsInside(root, [SHARE_FILES_DIR, o.route.id, selfFp], realRoot);
+    const dest = path.join(dir, o.sha256);
+    const st = await lstatOrNull(dest);
+    if (st?.isFile() && st.size === o.size) { published.add(offerKey(o)); progress.delete(o.sha256); return; }
+    if (st) await fs.rm(dest, { force: true });
+    const part = path.join(dir, `${PART_PREFIX}${o.sha256}`);
+    const out = await fs.open(part, PART_FLAGS, 0o644);
+    try {
+      let have = (await out.stat()).size;
+      if (have > o.size) { await out.truncate(0); have = 0; }
+      progress.set(o.sha256, { have, size: o.size, error: null });
+      const src = await fs.open(o.path, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(Math.min(SHARE_FILE_CHUNK_BYTES, Math.max(o.size, 1)));
+        while (have < o.size) {
+          if (stopped) return;
+          const { bytesRead } = await src.read(buf, 0, Math.min(buf.length, o.size - have), have);
+          if (!bytesRead) throw new Error(`the local copy of ${o.sha256.slice(0, 16)} is shorter than ${o.size} bytes`);
+          await writeAll(out, buf.subarray(0, bytesRead));
+          have += bytesRead;
+          progress.set(o.sha256, { have, size: o.size, error: null });
+        }
+      } finally {
+        await src.close();
+      }
+      await out.sync();
+    } finally {
+      await out.close();
+    }
+    if ((await fs.lstat(part)).size !== o.size) throw new Error(`the copy of ${o.sha256.slice(0, 16)} has the wrong size`);
+    if (!isInside(realRoot, await fs.realpath(dir))) throw new CodedError('SHARE_UNSAFE', `${dir} resolves outside the share`);
+    await fs.rename(part, dest);
+    published.add(offerKey(o));
+    progress.delete(o.sha256);
+  }
+
+  // Unlinks what this install published (or began to) that is no longer offered: only under files/*/<selfFp>/, and
+  // only where every component is a real directory, so no other writer's file and nothing through a link is touched.
+  async function withdraw(keep, realRoot) {
+    let inboxes;
+    try { inboxes = await fs.readdir(filesRoot()); } catch (err) {
+      if (err.code === 'ENOENT') return;
+      throw err;
+    }
+    for (const inbox of inboxes) {
+      if (!ID_RE.test(inbox)) continue;
+      const dir = path.join(filesRoot(), inbox, selfFp);
+      if (!(await lstatOrNull(dir))?.isDirectory()) continue;
+      if (await fs.realpath(dir) !== path.join(realRoot, SHARE_FILES_DIR, inbox, selfFp)) continue;
+      for (const name of await fs.readdir(dir)) {
+        const sha = name.startsWith(PART_PREFIX) ? name.slice(PART_PREFIX.length) : name;
+        if (!SHA256_RE.test(sha) || keep.has(`${inbox}/${sha}`)) continue;
+        await fs.rm(path.join(dir, name), { force: true });
+        published.delete(`${inbox}/${sha}`);
+      }
+    }
+  }
+
+  // One publish round: withdraw, then copy every offer not yet on the share. A failure is kept per sha256 for
+  // publishing() and retried every pollMs while anything is unpublished; SHARE_UNAVAILABLE (the root is missing: a
+  // mount not up) holds every offer back without creating anything.
+  async function publish() {
+    if (stopped) return;
+    const current = offers.filter((o) => o.route.kind === 'inbox');
+    const keep = new Set(current.map(offerKey));
+    for (const sha of progress.keys()) if (!current.some((o) => o.sha256 === sha)) progress.delete(sha);
+    try {
+      await checkWritable();
+      const realRoot = await fs.realpath(root);
+      await withdraw(keep, realRoot);
+      for (const o of current) {
+        if (stopped) return;
+        try { await publishOne(o, realRoot); } catch (err) {
+          progress.set(o.sha256, { have: progress.get(o.sha256)?.have ?? 0, size: o.size, error: err.code ?? 'ERROR' });
+          log.warn(`code-inbox: publishing ${o.sha256.slice(0, 16)} on the share failed, retried: ${err.message}`);
+        }
+      }
+    } catch (err) {
+      for (const o of current) if (!published.has(offerKey(o))) progress.set(o.sha256, { have: progress.get(o.sha256)?.have ?? 0, size: o.size, error: err.code ?? 'ERROR' });
+    }
+    if (progress.size && !stopped && !publishTimer) {
+      publishTimer = setTimeout(() => { publishTimer = null; void queuePublish(); }, pollMs);
+      publishTimer.unref?.();
+    }
+  }
+
+  // Publish rounds never overlap; calls while one waits share it.
+  function queuePublish() {
+    if (stopped) return publishChain;
+    if (publishQueued) return publishQueued;
+    const run = publishChain.then(() => { publishQueued = null; return publish(); })
+      .catch((err) => log.warn(`code-inbox: publishing files on the share failed: ${err.message}`));
+    publishQueued = run;
+    publishChain = run;
+    return run;
+  }
+
   // Scans never overlap: each queues behind the last.
   const queueScan = () => { chain = chain.then(scan, scan); return chain; };
 
@@ -301,11 +425,57 @@ export function createFileShare({ shareDir, dataDir, selfFp, pollMs = SHARE_POLL
       await writeFileAtomic(path.join(dir, name), bytes, 0o644);
       return { delivered: [...to], pending: [] };
     },
-    sync: () => queueScan(),
+    // One scan, and one publish round of the own files.
+    async sync() {
+      await queueScan();
+      await queuePublish();
+    },
+    // Only stores and schedules (called under the engine lock). An offer not yet known published counts as unpublished
+    // from now on.
+    setOffers(next) {
+      offers = [...next];
+      for (const o of offers) {
+        if (o.route.kind === 'inbox' && !published.has(offerKey(o)) && !progress.has(o.sha256)) progress.set(o.sha256, { have: 0, size: o.size, error: null });
+      }
+      void queuePublish();
+    },
+    publishing() {
+      const out = {};
+      for (const [sha, p] of progress) out[sha] = { ...p };
+      return out;
+    },
+    // A file another writer published: files/<inbox>/<from>/<sha256>, every component a real directory and the file a
+    // regular file of exactly `size` bytes; else FILE_WAITING (not published yet, withdrawn, or a sync client still
+    // writing it: the share cannot tell). Never FILE_ABSENT. Read without following a link.
+    async *fetchFile({ route, from, sha256, size, offset }) {
+      if (route?.kind !== 'inbox' || !ID_RE.test(route.id) || !FP_RE.test(from) || !SHA256_RE.test(sha256)) throw new Error('an invalid file request');
+      const waiting = (why) => new CodedError('FILE_WAITING', `${sha256.slice(0, 16)} ${why}`);
+      const dir = path.join(filesRoot(), route.id, from);
+      for (const p of [filesRoot(), path.dirname(dir), dir]) if (!(await lstatOrNull(p))?.isDirectory()) throw waiting('is not on the share yet');
+      const file = path.join(dir, sha256);
+      const st = await lstatOrNull(file);
+      if (!st?.isFile() || st.size !== size) throw waiting('is not on the share whole yet');
+      let handle;
+      try { handle = await fs.open(file, READ_FLAGS); } catch (err) { throw waiting(`cannot be opened (${err.code ?? err.message})`); }
+      try {
+        let pos = offset;
+        while (pos < size) {
+          const buf = Buffer.allocUnsafe(Math.min(SHARE_FILE_CHUNK_BYTES, size - pos));
+          const { bytesRead } = await handle.read(buf, 0, buf.length, pos);
+          if (!bytesRead) throw waiting('shrank while it was read');
+          pos += bytesRead;
+          yield buf.subarray(0, bytesRead);
+        }
+      } finally {
+        await handle.close();
+      }
+    },
     async stop() {
       stopped = true;
       if (timer) clearTimeout(timer);
+      if (publishTimer) clearTimeout(publishTimer);
       await chain;
+      await publishChain;
     },
   };
 }

@@ -1,3 +1,4 @@
+import { CodedError } from '../errors.js';
 import { TCP_BATCH_BYTES, TCP_MAX_IDENTITIES, TCP_PULL_ROUTES_MAX } from './frames.js';
 import { routeKey } from './index.js';
 import { SESSION_LIMITS, createSession } from './tcpSession.js';
@@ -356,6 +357,11 @@ export function createEndpoint({ makeLinks, limits = {}, now = Date.now, schedul
         return { delivered, pending: pendingTo };
       },
       sync: () => queue(b, () => maintain(b)),
+      // Files: the endpoint has no file channel yet. It serves nothing, so every fetch waits (FILE_WAITING) and the
+      // engine keeps the request to retry; nothing is copied anywhere, so nothing is ever being published.
+      setOffers() {},
+      async *fetchFile() { throw new CodedError('FILE_WAITING', 'network mode does not carry files yet'); },
+      publishing: () => ({}),
       // Synchronous up to its return: every link lets go of its port, socket, session or timer before anything is
       // awaited, so a transport started right after can take the port; pending sink calls are never awaited (the
       // engine lock may hold them).
