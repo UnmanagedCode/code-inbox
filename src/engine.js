@@ -1136,8 +1136,9 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
       return b ? inboxView(b, dir().identities).name : null;
     },
     settings: () => settings,
-    async saveNotifyTarget(target) {
-      settings = { ...settings, notifyTarget: target };
+    // Stores the routing as given: src/operators.js owns its content.
+    async saveRouting(routing) {
+      settings = { ...settings, routing };
       await store.saveSettings(settings);
     },
 

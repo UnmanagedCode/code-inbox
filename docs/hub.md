@@ -41,7 +41,7 @@ Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, 
 | `ANNOUNCE_MAX_BYTES` | one announce: an `announce` frame's `rec`, a `peer` frame's |
 | `TCP_HELLO_FRAME_MAX`, `TCP_HANDSHAKE_MS`, `TCP_FRAME_MS`, `TCP_IDLE_MS`, `TCP_PING_MS` | as for endpoint sessions: frame size before `ok`; registration deadline; a partial frame; silence; keepalive |
 
-**Memory bound.** The hub holds at most the whole total, `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` unflushed bytes, toward one link (with the shipped constants, 256 MiB plus 64 KiB), so at most `HUB_MAX_LINKS` times that in all. The bound is reached only by links that stop reading while others send to them. Announces held: at most `HUB_MAX_LINKS` × `TCP_MAX_IDENTITIES` × `ANNOUNCE_MAX_BYTES` (16 MiB with the shipped constants), in memory only. An operator who wants less passes smaller `limits` to `createHub`.
+**Memory bound.** The hub holds at most the whole total, `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` unflushed bytes, toward one link (with the shipped constants, 256 MiB plus 64 KiB), so at most `HUB_MAX_LINKS` times that in all. The bound is reached only by links that stop reading while others send to them. Announces held: at most `HUB_MAX_LINKS` × `TCP_MAX_IDENTITIES` × `ANNOUNCE_MAX_BYTES` (16 MiB with the shipped constants), in memory only. Whoever runs the hub and wants less passes smaller `limits` to `createHub`.
 
 `createHub({host, port, limits, schedule, createServer})` → `{listen(): Promise<{host, port}>, close(), stats()}`; `limits` overrides any of `HUB_LIMITS` (tests). `stats()` → `{listening, links, handshaking, fps, streams, announces, rosterPending, handshakeFailures, dropped}`; `announces` counts announces held, `rosterPending` the roster entries waiting for their links; `dropped` counts `data` for an unknown stream and every frame a link could not take (data, control, the hub's own pings and pongs), never a waiting roster entry.
 
@@ -132,7 +132,7 @@ A configured connection (`src/transport/connection.js`) whose far end says `hell
 
 1. **Trust assumption (owner ruling).** Hubs and the clients on them are trusted parties: no defence is designed against their abuse (no rate limits, no presence anti-spoofing, no announce-forgery handling beyond the signature check). [transport.md → Network security](transport.md#network-security) lists what is kept.
 2. **Open port.**
-   - The hub binds `127.0.0.1` unless the operator passes `--host`; exposing it is explicit (a wildcard, an interface IP, or an SSH tunnel or reverse proxy to loopback), and a non-loopback host logs a plaintext warning.
+   - The hub binds `127.0.0.1` unless whoever runs the hub passes `--host`; exposing it is explicit (a wildcard, an interface IP, or an SSH tunnel or reverse proxy to loopback), and a non-loopback host logs a plaintext warning.
    - No TLS, no accounts, no allow-list: any key holder can register the fingerprints whose keys it holds.
    - On the client, a connection is saved through `POST api/network` behind the mutating-request guard.
 3. **What an unauthenticated connection can make the hub do:** take one link slot and one handshake slot; generate one nonce and write one `hello`; buffer at most `TCP_HELLO_FRAME_MAX` and parse at most two small frames; run up to `TCP_MAX_IDENTITIES` Ed25519 verifies within `TCP_HANDSHAKE_MS`. It cannot open a stream, give an announce, receive the roster, or cause any signing (the hub has no key) or log line.

@@ -13,7 +13,7 @@ const STATE: State = {
   joinRequests: { incoming: [], outgoing: [] },
   inboxes: [],
   diagnostics: { rejected: 0, recent: [], hidden: [], pending: 0, outbox: 0 },
-  notify: { target: null, watermark: 0, owed: 0, lastDelivery: null, lastError: null, autoStart: null },
+  notify: { operators: [], assignments: {}, defaultOperator: null, autoStart: null },
 };
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
@@ -24,7 +24,7 @@ describe('App', () => {
   // Invariant: the overview renders end to end against the backend's current state shape (a render error
   // unmounts the whole page, which is what a UI built for an older shape does).
   it('renders the Code Inbox overview, Transport panel included, from the current api/state', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => json(url === 'api/state' ? STATE : { sessions: [], target: null, autoStart: null })));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => json(url === 'api/state' ? STATE : { sessions: [], autoStart: null })));
     render(<App />);
     expect(await screen.findByRole('heading', { level: 1, name: 'Code Inbox' })).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'Network' })).toBeTruthy();

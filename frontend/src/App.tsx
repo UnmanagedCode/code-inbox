@@ -9,7 +9,7 @@ import { IdentityPanel } from './components/IdentityPanel';
 import { InboxList } from './components/InboxList';
 import { InboxView, POLL_MS } from './components/InboxView';
 import { InvitesPanel } from './components/InvitesPanel';
-import { NotificationsPanel } from './components/NotificationsPanel';
+import { OperatorsPanel } from './components/OperatorsPanel';
 import { TransportPanel } from './components/TransportPanel';
 
 // The page is routed by its query string: `?inbox=<id>` opens one inbox; no query shows the overview.
@@ -50,7 +50,7 @@ export function App() {
           <IdentityPanel state={state} refresh={refresh} />
           <TransportPanel state={state} refresh={refresh} />
           {state.transport.kind === 'network' && <ContactsPanel state={state} refresh={refresh} />}
-          <NotificationsPanel state={state} refresh={refresh} />
+          <OperatorsPanel state={state} refresh={refresh} />
           <DiagnosticsPanel diagnostics={state.diagnostics} />
         </>
       )}

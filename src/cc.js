@@ -1,11 +1,19 @@
 import { CodedError } from './errors.js';
 
 // The cc routes this plugin calls (docs/protocol.md → cc routes used). Base URLs are read from `env` on every call;
-// every attempt has its own deadline; a failure is logged and thrown as CONDUCTOR_UNAVAILABLE.
+// every attempt has its own deadline (a call may set a longer one); a failure is logged and thrown as CONDUCTOR_UNAVAILABLE.
 export const CC_TIMEOUT_MS = 5000;
 
+// Whether an instance row is a running session: the complement of cc's `isDeadStatus` (src/instanceStatus.ts there).
+// `displayStatus` is for display only and says nothing about liveness.
+export const isLiveRow = (row) => row.status !== 'exited' && row.status !== 'crashed';
+
+// The New-conductor body of cc's UI minus `pristine` (which would hide the row and make it reapable). `mode` is
+// explicit because cc's default is plan; `persistent` is omitted: the conductor is archived on exit.
+const SPAWN_BODY = { project: '.conduct', role: 'conductor', mode: 'bypassPermissions' };
+
 export function createCc({ env = process.env, timeoutMs = CC_TIMEOUT_MS, log = console } = {}) {
-  async function ccFetch(name, path, { method = 'GET', body } = {}) {
+  async function ccFetch(name, path, { method = 'GET', body, timeoutMs: deadlineMs = timeoutMs } = {}) {
     const root = env[name];
     if (!root) throw new CodedError('CONDUCTOR_UNAVAILABLE', `${name} is not set: run inside code-conductor`);
     const route = `${method} ${path}`;
@@ -16,7 +24,7 @@ export function createCc({ env = process.env, timeoutMs = CC_TIMEOUT_MS, log = c
         method,
         headers: body === undefined ? undefined : { 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(deadlineMs),
       });
       text = await res.text();
     } catch (err) {
@@ -36,6 +44,22 @@ export function createCc({ env = process.env, timeoutMs = CC_TIMEOUT_MS, log = c
       const r = await ccFetch('CONDUCTOR_URL', '/api/instances');
       if (!r.ok || !Array.isArray(r.json)) throw new CodedError('CONDUCTOR_UNAVAILABLE', `GET /api/instances answered ${r.status}`);
       return r.json;
+    },
+
+    // POST /api/instances: starts a normal top-level conductor (project '.conduct', not conducted; archived on exit).
+    // Resolves {sessionId}; a refusal throws SPAWN_REFUSED.
+    async spawnConductor({ timeoutMs: deadline } = {}) {
+      const r = await ccFetch('CONDUCTOR_URL', '/api/instances', { method: 'POST', body: SPAWN_BODY, timeoutMs: deadline });
+      const sessionId = r.json?.sessionId;
+      if (r.status === 201 && typeof sessionId === 'string' && sessionId) return { sessionId };
+      throw new CodedError('SPAWN_REFUSED', `cc refused the spawn (${r.status}): ${r.json?.error ?? 'no reason given'}`);
+    },
+
+    // PUT /api/sessions/:sessionId/title. Resolves {title} as cc stored it; a refusal throws TITLE_REFUSED.
+    async setSessionTitle(sessionId, title) {
+      const r = await ccFetch('CONDUCTOR_URL', `/api/sessions/${encodeURIComponent(sessionId)}/title`, { method: 'PUT', body: { title } });
+      if (!r.ok) throw new CodedError('TITLE_REFUSED', `cc refused the title (${r.status}): ${r.json?.error ?? 'no reason given'}`);
+      return { title: r.json?.title ?? title };
     },
 
     // send_prompt through the anonymous REST alias. Resolves {delivered:true} or {delivered:false, code, reason}.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FILES, createStore } from '../src/store.js';
+import { EMPTY_ROUTING } from '../src/operators.js';
 import { captureLog, tmpDir } from './helpers.mjs';
 
 // Invariant: acceptance seqs are dense, increasing and survive a reload.
@@ -44,19 +45,19 @@ test('load creates the data dir 0700', async () => {
 test('settings with shareDir migrate to transport once and the migration is idempotent', async () => {
   const file = (d) => path.join(d, FILES.settings);
   const dataDir = tmpDir();
-  fs.writeFileSync(file(dataDir), JSON.stringify({ name: 'alice', shareDir: '/srv/share', notifyTarget: null }));
+  fs.writeFileSync(file(dataDir), JSON.stringify({ name: 'alice', shareDir: '/srv/share' }));
   const loaded = await createStore(dataDir).load();
-  assert.deepEqual(loaded.settings, { name: 'alice', announced: null, transport: { kind: 'file-share', dir: '/srv/share' }, notifyTarget: null });
+  assert.deepEqual(loaded.settings, { name: 'alice', announced: null, transport: { kind: 'file-share', dir: '/srv/share' }, routing: EMPTY_ROUTING });
   const onDisk = fs.readFileSync(file(dataDir), 'utf8');
-  assert.deepEqual({ announced: null, ...JSON.parse(onDisk) }, loaded.settings);
+  assert.deepEqual({ announced: null, routing: EMPTY_ROUTING, ...JSON.parse(onDisk) }, loaded.settings);
   const mtime = fs.statSync(file(dataDir)).mtimeMs;
   assert.deepEqual((await createStore(dataDir).load()).settings, loaded.settings);
   assert.equal(fs.readFileSync(file(dataDir), 'utf8'), onDisk);
   assert.equal(fs.statSync(file(dataDir)).mtimeMs, mtime);
 
   const none = tmpDir();
-  fs.writeFileSync(file(none), JSON.stringify({ name: null, shareDir: null, notifyTarget: null }));
-  assert.deepEqual((await createStore(none).load()).settings, { name: null, announced: null, transport: null, notifyTarget: null });
+  fs.writeFileSync(file(none), JSON.stringify({ name: null, shareDir: null }));
+  assert.deepEqual((await createStore(none).load()).settings, { name: null, announced: null, transport: null, routing: EMPTY_ROUTING });
   assert.equal('shareDir' in JSON.parse(fs.readFileSync(file(none), 'utf8')), false);
 });
 

@@ -31,7 +31,8 @@
 | `src/transport/hubConn.js` | One hub-link connection, either side: hello (the hub's) or a greeting (the client's), `register` / `ok`, phase limits, deadlines, keepalive, write-buffer cap, `bye`. Synchronous: no inbound queue |
 | `src/transport/hubLink.js` | The hub mode on one registered link: `HubStream` (a socket-like stream a session runs on), the client's roster (`peer`, `gone`), announces to the hub, per-fp stream dials and backoff ([hub.md](hub.md)) |
 | `hub.js`, `src/hub/hub.js` | The standalone hub: the CLI entry (`util.parseArgs`, direct-run guard) and the router and roster (`createHub`, `validateHubListen`). Imports nothing of the plugin host |
-| `src/notifier.js` | Idle-only notifications through cc's `send_prompt`; the watermark |
+| `src/operators.js` | Pure operator and routing logic: the limits, `routeOf`, create / update / delete / assign / default edits and their refusals. No I/O |
+| `src/notifier.js` | Per-operator delivery: spawn, title, `send_prompt`; per-inbox watermarks; routing edits (`reroute`) |
 | `src/cc.js` | The cc routes used ([protocol.md → cc routes used](protocol.md#cc-routes-used)) |
 | `src/mcp.js` | The tools `conductor.plugin.json` declares: handlers and text views. `handle()` never throws |
 | `src/routes.js`, `src/http.js` | REST table and code → status map; the server, request guard, JSON bodies, raw uploads (`raw` routes), file downloads, static files, security headers |
@@ -41,8 +42,10 @@
 
 ```
 identity/ed25519.pem        0600 PKCS#8 private key; never leaves the data dir
-settings.json               {name, announced: string | null, transport, notifyTarget: {sessionId, label} | null}
+settings.json               {name, announced: string | null, transport, routing}
                             announced: the name last announced (the announce is re-signed from it at every boot)
+                            routing: {operators: [{id, name, startPrompt}], assignments: {inboxId: operatorId}, defaultOperator: operatorId | null};
+                            absent assignment = the default; content owned by src/operators.js, stored as given by `engine.saveRouting`
                             transport: null | {kind:'file-share', dir} | {kind:'network', listen: {host, port} | null, connections: ["host:port", …]}
 pins.json                   name → fingerprint, for this install and the identities in identities.json only
 identities.json             {fp: {announce: base64url announce record, imported: boolean}}: card imports and every fp the log names,
@@ -57,7 +60,8 @@ purged.ndjson               append-only {id, inbox, dead} of records a purge rem
                             fsynced; a torn line is skipped (protocol.md → Closing an inbox)
 outbox.json                 [{route, to: [fp], bytes}] not yet delivered; `to: []` is a write still owed; invalid entries are dropped on load
 cursors.json                inbox id → read cursor (an acceptance seq)
-notify.json                 {watermark}: the notifier's acceptance seq
+notify.json                 {inboxes: {inboxId: seq}, operators: {operatorId: {sessionId, step: 'title' | 'prompt' | null}}}: the per-inbox
+                            watermarks (acceptance seqs) and each operator's remembered conductor; `step` is what is still owed to it
 pull-cursors.json           {peerFp: {routeKey: seq}}: the network pull cursors (the peer's acceptance seqs over what it serves on that route)
 files/blobs/<sha256>        0600 verified file bytes, one copy however many messages cite the sha256 (files/: 0700)
 files/upload/.tmp-<32hex>   a file being hashed for a send; cleared at boot
@@ -116,7 +120,7 @@ All ingest and every action run under one engine lock (`withLock('engine:<dataDi
 
 ### Acceptance seq, not `ts`
 
-Cursors, unread counts, the notifier's watermark and `read_messages {after}` use the local acceptance seq. The signer's `ts` is its own clock: a backdated message still shows as unread and still notifies.
+Cursors, unread counts, the notifier's per-inbox watermarks and `read_messages {after}` use the local acceptance seq. The signer's `ts` is its own clock: a backdated message still shows as unread and still notifies.
 
 ### Message validity is recomputed
 
@@ -124,11 +128,18 @@ Cursors, unread counts, the notifier's watermark and `read_messages {after}` use
 
 ## Notifier lifecycle
 
-- **Start:** loads the watermark; listens for `message` events; arms a flush if mail is already owed.
-- **Owed mail** is derived, never counted: `engine.unseenSince(watermark)`, valid messages from others in this install's inboxes. So a restart neither loses nor repeats a notification.
-- **Flushes never overlap:** a timer that fires while one is in flight re-arms with its own interval instead, so no message is read as owed by two flushes.
-- **Flush** (after `NOTIFY_DEBOUNCE_MS`): GET instances → target row → `idle`? → `send_prompt` → on delivery persist the watermark (the highest seq included). Otherwise record why in `lastError` and re-arm after `NOTIFY_RETRY_MS`. Mail that arrived during a delivery arms the next flush.
-- **Assign** (`setTarget`): watermark = current max seq (existing mail is never announced) → store the target → `POST autostart {autoStart: true}`; the result is kept for the page.
+- **Start:** loads `notify.json`; records the start time; advances the watermark of every inbox that routes to None (`sweepNone`); listens for `message` events; arms each operator that is owed mail.
+- **Owed mail** (`owed(operatorId)`) is derived, never counted: `engine.unseenSince`, valid messages from others in this install's inboxes, routed to the operator, above the inbox's watermark and above its claim. So a restart neither loses nor repeats a notification.
+- **`message` event:** an inbox routing to None advances its watermark to the message; otherwise the routed operator's lane is armed at `NOTIFY_DEBOUNCE_MS`.
+- **Lanes:** one per operator, created lazily, never waiting on each other. A lane's flushes never overlap: a timer that fires while one is in flight re-arms instead.
+- **Claims:** a flush claims the highest seq per inbox in its prompt until it finishes, so a message is in at most one prompt in flight, even when its inbox is reassigned meanwhile. When a flush ends, every operator with owed mail is armed.
+- **Flush** (one operator, after `NOTIFY_DEBOUNCE_MS`), re-reading the operator after every await (a deleted one stops, persisting nothing for itself):
+  1. Claim the owed mail; GET instances.
+  2. Remembered conductor live (`isLiveRow`)? If not and one is remembered, wait (`retry`) while less than `NOTIFY_SPAWN_GRACE_MS` has passed since the notifier started: cc may still be restoring it. Otherwise `POST /api/instances`, then **immediately** remember `{sessionId, step: 'title'}`, so a later failure never spawns a second conductor.
+  3. `step: 'title'`: set the title to the operator's current name, then `step: 'prompt'`.
+  4. `send_prompt`, regardless of the conductor's status: with `step: 'prompt'` the text is preceded by the start prompt. On delivery advance each covered inbox's watermark, set `step: null`, save once.
+  5. Any failure records why in the lane's `lastError` and re-arms after `NOTIFY_RETRY_MS`; a refused or failed step is resumed on the same session.
+- **Routing edit** (`reroute`, under a per-data-dir lock): `src/operators.js` validates and returns the next routing → `engine.saveRouting` → drop the `notify.json` entry and lane of operators that no longer exist → `sweepNone` (inboxes that became None advance to the engine's max seq, dropping their owed mail) → arm operators with owed mail → for creating an operator or pointing an inbox or the default at one, `POST autostart {autoStart: true}`; the result is kept for the page.
 - The scheduler and clock are injected (`schedule(fn, ms)` → cancel, `now()`); tests drive them with a fake clock.
 
 ## File-share transport
@@ -166,9 +177,9 @@ Cursors, unread counts, the notifier's watermark and `read_messages {after}` use
 
 | Helper (`tests/helpers.mjs`) | Gives |
 |---|---|
-| `makeInstall(shareDir, {name, env, schedule, dataDir, fileMaxBytes})` | A whole install (`wire`) with its own temp data dir; the share is polled (and network mode maintained) only when a test calls `engine.sync()`. `rest(method, path, body)` calls its HTTP app as the page does |
+| `makeInstall(shareDir, {name, env, schedule, now, dataDir, fileMaxBytes})` | A whole install (`wire`) with its own temp data dir; the share is polled (and network mode maintained) only when a test calls `engine.sync()`. `rest(method, path, body)` calls its HTTP app as the page does |
 | `makeNetwork(names)`, `syncAll`, `connectPersonal` | Announced installs on one share; a sync round; an accepted personal inbox |
-| `fakeCc()` | An HTTP fake of `/api/instances`, `/api/plugins`, `/mcp/tools/send_prompt`, `/api/plugins/:id/autostart`, recording every hit; its `env` goes to `makeInstall` |
+| `fakeCc()` | An HTTP fake of `/api/instances` (GET and the spawn POST), `PUT /api/sessions/:sid/title`, `/api/plugins`, `/mcp/tools/send_prompt`, `/api/plugins/:id/autostart`, recording every hit (`state.spawns`, `state.titles`, `state.prompts`; `state.spawn`, `state.setTitle`, `state.sendPrompt` override an answer); its `env` goes to `makeInstall` |
 | `fakeClock()` | `schedule`/`advance`/`now` for the notifier |
 | `mcpCall(assert, mcp, tool, args, format)` | Calls a tool and asserts cc's reply contract (json validated against the manifest `outputSchema` with a port of cc's schema subset) |
 
