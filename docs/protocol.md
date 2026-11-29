@@ -2,7 +2,7 @@
 
 Every wire format code-inbox owns, and the cc routes it uses. The record codec lives in `src/records.js`; the validity rules in `src/state.js`.
 
-**Shared wire spec.** Every limit, pattern, record field table and frame schema a hub needs is in `wire/spec.json` (sections `records`, `frames`, `hubLink`, `session`, `proof`, `addr`, `hub`), read by the Node modules through `src/wire.js`. Schemas are data in a closed vocabulary of field kinds, implemented once per language; cross-field record rules and endpoint-only frames (`prove`, `rec`, `pull`, `recs`) are code. `wire/vectors/*.json` pin framing, frame and record schemas, announce verification, handshake proofs, address rules and the hub CLI; `tests/vectors.test.mjs` runs them against the Node modules, and any other implementation runs the same files.
+**Shared wire spec.** Every limit, pattern, record field table and frame schema a hub needs is in `wire/spec.json` (sections `records`, `frames`, `hubLink`, `session`, `proof`, `addr`, `hub`), read by the Node modules through `src/wire.js`. Schemas are data in a closed vocabulary of field kinds, implemented once per language; cross-field record rules and endpoint-only frames (`prove`, `rec`, `pull`, `recs`) are code. `wire/vectors/*.json` pin framing, frame and record schemas, announce verification (a small-order key or `R` is refused), handshake proofs, address rules and the hub CLI; `tests/vectors.test.mjs` runs them against the Node modules, and any other implementation runs the same files.
 
 ## Records
 

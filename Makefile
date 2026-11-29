@@ -6,11 +6,15 @@ HUB_HOST ?=
 HUB_PORT ?=
 HUB_FLAGS = $(if $(HUB_HOST),--host '$(HUB_HOST)') $(if $(HUB_PORT),--port '$(HUB_PORT)')
 
-.PHONY: help setup hub install test
+# The Python hub (hub-py/): its venv holds the only third-party dependency (`cryptography`, from hub-py/pyproject.toml).
+PYTHON ?= python3
+HUB_PY_VENV = hub-py/.venv
+
+.PHONY: help setup hub install test setup-py hub-py test-py
 
 help: ## Show targets, variables and hub.js's own options
 	@echo 'Targets:'
-	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-8s %s\n", $$1, $$2 }'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-9s %s\n", $$1, $$2 }'
 	@echo ''
 	@echo 'Variables (command line or environment; empty = hub.js default):'
 	@echo '  HUB_HOST  -> --host'
@@ -30,3 +34,18 @@ install: ## npm install: dev tools + UI build (cc installs and development; not 
 
 test: ## npm test (after make install)
 	npm test
+
+setup-py: ## Create hub-py/.venv and install the Python hub into it (needs python3 with venv, and network for pip)
+	@command -v $(PYTHON) >/dev/null 2>&1 || { echo '$(PYTHON) not found: the Python hub needs the Python version in hub-py/pyproject.toml (requires-python)' >&2; exit 1; }
+	@$(PYTHON) -c 'import re,sys;m=re.search(r"requires-python\s*=\s*\"(?:>=)(\d+)\.(\d+)\"",open("hub-py/pyproject.toml").read());m or sys.exit("unsupported requires-python form in hub-py/pyproject.toml");n=(int(m[1]),int(m[2]));sys.version_info[:2]>=n or sys.exit("the Python hub needs Python >=%d.%d, found %d.%d (set PYTHON=)"%(n+sys.version_info[:2]))'
+	@test -x $(HUB_PY_VENV)/bin/python || $(PYTHON) -m venv $(HUB_PY_VENV) || { echo "could not create $(HUB_PY_VENV): install your distro's venv package (Debian/Ubuntu: python3-venv)" >&2; rm -rf $(HUB_PY_VENV); exit 1; }
+	$(HUB_PY_VENV)/bin/pip install -e hub-py
+
+hub-py: ## Start the Python hub in the foreground (same HUB_HOST, HUB_PORT; needs make setup-py)
+	@test -x $(HUB_PY_VENV)/bin/python || { echo 'no $(HUB_PY_VENV): run make setup-py' >&2; exit 1; }
+	@exec $(HUB_PY_VENV)/bin/python -m code_inbox_hub $(HUB_FLAGS)
+
+test-py: ## Python hub tests: its unit tests, then the Node suites that run it (fails, never skips, without setup-py)
+	@test -x $(HUB_PY_VENV)/bin/python || { echo 'no $(HUB_PY_VENV): run make setup-py' >&2; exit 1; }
+	$(HUB_PY_VENV)/bin/python -m unittest discover -s hub-py/tests
+	CODE_INBOX_REQUIRE_PYHUB=1 node --test tests/hub.test.mjs tests/vectors.test.mjs tests/pyhubCli.test.mjs tests/makefilePy.test.mjs

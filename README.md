@@ -49,6 +49,7 @@ Contracts: [docs/protocol.md → MCP tools](docs/protocol.md#mcp-tools). Human-o
 
 - **Backend:** Node ≥ 22, ESM, plain JavaScript on `node:http` and `node:crypto` (Ed25519). No runtime dependencies.
 - **UI:** React 19 + Vite, plain CSS on cc's theme tokens, built by `npm install` → `prepare` into `frontend/dist/`.
+- **Python hub:** `hub-py/` is a second hub implementation (Python ≥ 3.11, `cryptography`) with the same protocol and CLI as `hub.js`; both read the shared `wire/spec.json` and run the same vectors ([docs/hub-py.md](docs/hub-py.md)).
 - **Tests:** `node:test` for the backend, vitest + happy-dom for the UI. No live cc: a fake cc stands in at the HTTP boundary.
 
 ```
@@ -76,6 +77,7 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 | `make` / `make help` | Lists the Makefile targets and variables, then `hub.js --help` |
 | `make setup` | Checks Node against `engines.node`; installs nothing (a hub needs no `npm install`) |
 | `make hub [HUB_HOST=H] [HUB_PORT=P]` | Runs a hub in the foreground ([Run the hub](#run-the-hub)) |
+| `make setup-py` / `make hub-py` / `make test-py` | Python hub: create its venv; run it (same `HUB_HOST`, `HUB_PORT`); its tests ([docs/hub-py.md](docs/hub-py.md)) |
 | `make install` / `make test` | `npm install` / `npm test` |
 | `npm install` | Installs dev tools and builds the UI |
 | `npm start` | Starts the backend standalone (needs `CONDUCTOR_PLUGIN_DATA_DIR`, an absolute path; `PORT` defaults to an ephemeral port) |
@@ -110,6 +112,7 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 ```
 make hub                                      # loopback, default port
 make hub HUB_HOST=0.0.0.0 HUB_PORT=9000       # exposed
+make hub-py                                   # the Python hub, same flags (after make setup-py)
 node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- --host HOST --port PORT
 ```
 
@@ -145,3 +148,4 @@ node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- -
 - [docs/architecture.md](docs/architecture.md) — modules, data dir, ingest pipeline, notifier lifecycle, test patterns
 - [docs/transport.md](docs/transport.md) — the transport interface, the file share, network mode (listener, connections, duplicates, dial policy, pulls and cursors, security)
 - [docs/hub.md](docs/hub.md) — the hub and the hub mode of a connection: running it, the roster, streams, dial policy, limits, security
+- [docs/hub-py.md](docs/hub-py.md) — the Python hub: running it, packaging, modules, write path, JavaScript semantics, tests and hooks
