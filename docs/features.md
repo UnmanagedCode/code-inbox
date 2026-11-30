@@ -105,6 +105,20 @@ A contact card is a signed announce: it says who someone is, not where they are.
 - **Keys:** Enter sends, Shift+Enter is a newline, Ctrl/⌘+Enter also sends; on a touch (coarse-pointer) device Enter is a newline. Enter during IME composition never sends.
 - **Input:** whitespace-only text can't be sent; the body is posted exactly as typed. The box grows with its content (capped, then scrolls), is focused on open (not on touch) and after a send, and shows **Sending…** while in flight.
 - **Draft:** unsent text is kept per inbox while the page stays open (lost on reload) and cleared by a successful send.
+- **Attach file:** picks one file and sends it as its own file message (`POST api/inboxes/:id/files`, the same engine path as an agent's `send_message {path}`). Text already typed is sent first, as its own message. While it uploads, a progress bar shows the bytes sent with **Cancel**, which stops the upload (nothing is sent). A refusal shows its code; `UPLOAD_TIMEOUT` means cc's server cut the request off: an upload through the page must finish within cc's request time limit (README → Known limitations), and agents send large files by path.
+
+#### File cards
+
+A message's file shows as a card under its body: the name (React text, whoever chose it), the size, the first 12 hex of its sha256, and what this install holds of it ([protocol.md → File states](protocol.md#file-states)). Progress follows the message list's reload.
+
+| State | Card |
+|---|---|
+| `none` | **Fetch** |
+| `queued`, `fetching` | A progress bar of the bytes held, and **Cancel** (deletes the partial copy) |
+| `waiting` | "Waiting for sender" |
+| `unavailable`, `failed` | The reason and its code, and **Fetch again** |
+| `held` | **Download** (saved under the file's name) and **Delete** (asks first) |
+| This install's own file | "Sent"; while the file share is still copying it, a progress bar and "Publishing to the share" (with the last error's code); **Delete** (asks first; also withdraws it from members who have not fetched it). Once deleted: "Deleted here" |
 
 Every body and name renders as React text, whoever wrote it: the local human, an agent or a peer.
 

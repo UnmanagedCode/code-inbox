@@ -1,7 +1,21 @@
 // The backend's wire shapes (docs/protocol.md → REST routes).
 export interface Person { fp: string; name: string | null }
 
-export interface Message { id: string; seq: number; sender: Person; ts: number; body: string }
+// What this install holds of a message's file (docs/protocol.md → File states).
+export type FileState = 'none' | 'queued' | 'fetching' | 'waiting' | 'unavailable' | 'failed' | 'held';
+
+// A message's file: its manifest, what this install holds of it, and for an own file on the share its copy's progress.
+export interface FileView {
+  name: string;
+  size: number;
+  sha256: string;
+  state: FileState;
+  have: number;
+  error: string | null;
+  publish: { have: number; size: number; error: string | null } | null;
+}
+
+export interface Message { id: string; seq: number; sender: Person; ts: number; body: string; file: FileView | null }
 
 export interface Inbox { id: string; kind: 'personal' | 'shared'; name: string | null; owner: Person | null; members: Person[]; unread: number }
 

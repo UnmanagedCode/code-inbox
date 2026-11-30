@@ -17,7 +17,7 @@ describe('InboxView', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       if (init.method === 'POST') {
         const { body } = JSON.parse(String(init.body));
-        stored.push({ id: 'm1', seq: 1, ts: 1_700_000_000_000, body, sender: { fp: SELF, name: 'alice' } });
+        stored.push({ id: 'm1', seq: 1, ts: 1_700_000_000_000, body, sender: { fp: SELF, name: 'alice' }, file: null });
         return new Response(JSON.stringify({ id: 'm1', inbox: INBOX.id }), { status: 200 });
       }
       expect(url).toBe(`api/inboxes/${INBOX.id}/messages`);
@@ -116,7 +116,7 @@ describe('InboxView closing', () => {
 // happy-dom has no layout: the history region gets fake sizes (50px per message, a 200px viewport) and a clamped
 // scrollTop, as browsers clamp. Reloads go through `visibilitychange` (usePoll runs on it) instead of timers.
 const ROW = 50;
-const peerMsg = (n: number): Message => ({ id: `p${n}`, seq: n, ts: 1_700_000_000_000 + n * 600_000, body: `msg ${n}`, sender: { fp: PEER, name: 'bob' } });
+const peerMsg = (n: number): Message => ({ id: `p${n}`, seq: n, ts: 1_700_000_000_000 + n * 600_000, body: `msg ${n}`, sender: { fp: PEER, name: 'bob' }, file: null });
 const atLatest = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
 
 function scrollServer(initial: Message[]) {
@@ -124,7 +124,7 @@ function scrollServer(initial: Message[]) {
   vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
     if (init.method === 'POST') {
       const { body } = JSON.parse(String(init.body));
-      box.messages = [...box.messages, { id: `own${box.messages.length}`, seq: box.messages.length + 1, ts: 1_700_100_000_000, body, sender: { fp: SELF, name: 'alice' } }];
+      box.messages = [...box.messages, { id: `own${box.messages.length}`, seq: box.messages.length + 1, ts: 1_700_100_000_000, body, sender: { fp: SELF, name: 'alice' }, file: null }];
       return new Response(JSON.stringify({ id: 'x' }), { status: 200 });
     }
     return new Response(JSON.stringify({ inbox: INBOX.id, messages: box.messages }), { status: 200 });
@@ -248,7 +248,7 @@ describe('InboxView scrolling', () => {
     const gate = new Promise<void>((r) => { release = r; });
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
       if (init.method === 'POST') {
-        box.messages = [...box.messages, { id: 'own', seq: 11, ts: 1_700_100_000_000, body: 'mine', sender: { fp: SELF, name: 'alice' } }];
+        box.messages = [...box.messages, { id: 'own', seq: 11, ts: 1_700_100_000_000, body: 'mine', sender: { fp: SELF, name: 'alice' }, file: null }];
         await gate;
         return new Response(JSON.stringify({ id: 'own' }), { status: 200 });
       }
@@ -338,5 +338,36 @@ describe('InboxView scrolling', () => {
     Object.defineProperty(region, 'clientHeight', { configurable: true, get: () => 600 }); // scrollHeight is 500
     act(() => resized());
     expect(screen.queryByRole('button', { name: /↓/ })).toBeNull();
+  });
+});
+
+// Invariant: the list shows the answer to the latest load, never an older one that arrives after it: here a poll
+// started before a file's Delete answers last with the file still held, and the card stays as Delete left it.
+describe('InboxView loads', () => {
+  it('drops a load that answers after a newer one', async () => {
+    const file = (state: 'held' | 'none') => ({ name: 'report.pdf', size: 10, sha256: 'd'.repeat(64), state, have: state === 'held' ? 10 : 0, error: null, publish: null });
+    const listOf = (state: 'held' | 'none') => ({ inbox: INBOX.id, messages: [{ id: 'm'.repeat(32), seq: 1, ts: 1_700_000_000_000, body: '', sender: { fp: PEER, name: 'bob' }, file: file(state) }] });
+    const loads: Array<(list: unknown) => void> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'POST') return new Response(JSON.stringify({ state: 'none' }), { status: 200 });
+      const list = await new Promise((resolve) => loads.push(resolve));
+      return new Response(JSON.stringify(list), { status: 200 });
+    }));
+    render(<InboxView inbox={INBOX} state={STATE} refresh={() => {}} back={() => {}} />);
+    await waitFor(() => expect(loads).toHaveLength(1));
+    act(() => loads[0](listOf('held')));
+    await screen.findByRole('link', { name: 'Download report.pdf' });
+    // A poll goes out (the page becomes visible again) and has not answered when the human deletes the file.
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(loads).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
+    await waitFor(() => expect(loads).toHaveLength(3));
+    act(() => loads[2](listOf('none')));
+    await screen.findByRole('button', { name: 'Fetch report.pdf' });
+    act(() => loads[1](listOf('held')));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole('button', { name: 'Fetch report.pdf' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Download report.pdf' })).toBeNull();
   });
 });

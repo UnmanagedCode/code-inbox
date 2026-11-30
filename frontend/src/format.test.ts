@@ -40,3 +40,12 @@ describe('stamp', () => {
     });
   });
 });
+
+// Invariant: a byte count reads in binary units, whole bytes below a KiB and one decimal above.
+describe('formatBytes', () => {
+  it('reads B, KiB, MiB and GiB', async () => {
+    const { formatBytes } = await import('./format');
+    expect([0, 1, 1023, 1024, 1536, 1024 ** 2, 5.25 * 1024 ** 2, 1024 ** 3].map(formatBytes))
+      .toEqual(['0 B', '1 B', '1023 B', '1.0 KiB', '1.5 KiB', '1.0 MiB', '5.3 MiB', '1.0 GiB']);
+  });
+});

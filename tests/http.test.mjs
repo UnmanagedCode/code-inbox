@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { BODY_MAX_BYTES } from '../src/records.js';
-import { CSP } from '../src/http.js';
-import { PAGE_HEADERS, fakeCc, listen, makeInstall, makeNetwork, mcpCall, request, syncAll, tmpDir } from './helpers.mjs';
+import { CSP, createServer } from '../src/http.js';
+import { PAGE_HEADERS, captureLog, fakeCc, listen, makeInstall, makeNetwork, mcpCall, request, syncAll, tmpDir } from './helpers.mjs';
 
 const hasSecurityHeaders = (r) => {
   assert.equal(r.headers['content-security-policy'], CSP, `CSP on ${r.status}`);
@@ -475,5 +476,65 @@ test('POST …/file/fetch and …/file/delete drive a receiver\'s copy; refusals
     assert.deepEqual(await code(`/api/inboxes/${'f'.repeat(32)}/messages/${sent.json.id}/file/${action}`), [404, 'INBOX_UNKNOWN']);
     assert.equal((await b.rest('POST', `${base}/${action}`, {}, { ...PAGE_HEADERS, 'sec-fetch-site': 'cross-site' })).status, 403);
   }
+  await close();
+});
+
+// Invariant (no hung upload): an upload whose body stops arriving, while its connection stays open, is ended after
+// uploadStallMs of silence: the request is closed and its partial upload removed, so nothing waits forever (cc's
+// proxy keeps the connection open after the browser cancels).
+test('an upload that goes silent mid-body is ended and leaves no tmp file', async () => {
+  const logged = captureLog();
+  const { a, inbox, port, close } = await filePair({ uploadStallMs: 200, log: logged });
+  const sock = net.connect(port, '127.0.0.1');
+  await once(sock, 'connect');
+  sock.on('error', () => {});
+  sock.write(`POST /api/inboxes/${inbox}/files?name=x.bin HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: 100000\r\n\r\n`);
+  sock.write(Buffer.alloc(1000, 1));
+  await waitUntil(() => uploadDir(a).length === 1);
+  await Promise.race([once(sock, 'close'), new Promise((_, no) => setTimeout(() => no(new Error('the stalled upload was never ended')), 5000))]);
+  await waitUntil(() => uploadDir(a).length === 0);
+  assert.deepEqual(a.engine.messages(inbox), []);
+  assert.deepEqual(logged.lines.filter((l) => l.includes('request failed')), [], 'a stall is expected, not a failure to log');
+  await close();
+});
+
+// Invariant (the stall limit watches only the body): once the whole body has arrived, however long the handler then
+// takes (a store write, delivery, the engine lock) the request is answered normally, never cut off as a stall.
+test('a fully received upload whose handler outlasts the stall limit still gets its answer', async (t) => {
+  const route = {
+    method: 'POST', path: /^\/api\/slow$/, mutating: true, raw: { maxBytes: 1000 },
+    handler: async ({ stream }) => {
+      let n = 0;
+      for await (const c of stream.iterator({ destroyOnReturn: false })) n += c.length;
+      await new Promise((r) => setTimeout(r, 400));
+      return { got: n };
+    },
+  };
+  const server = createServer({ routes: [route], distDir: tmpDir(), statusFor: () => 500, uploadStallMs: 100, log: captureLog() });
+  const port = await listen(server);
+  t.after(() => server.close());
+  const r = await upload(port, '/api/slow', [Buffer.alloc(10, 1)], { length: 10 });
+  assert.deepEqual([r.error, r.status, r.json], [undefined, 200, { got: 10 }]);
+});
+
+// Invariant: the stall limit is on silence, not on the upload's total time: a slow upload that keeps sending lasts
+// well past uploadStallMs and still lands.
+test('a slow upload that keeps sending is not cut off', async () => {
+  const { a, inbox, port, close } = await filePair({ uploadStallMs: 300 });
+  const parts = Array.from({ length: 8 }, (_, i) => Buffer.alloc(500, i));
+  const done = new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: `/api/inboxes/${inbox}/files?name=slow.bin`, headers: { ...UPLOAD_HEADERS, 'content-length': 4000 } }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(text) }));
+    });
+    let i = 0;
+    const next = () => { req.write(parts[i++]); if (i < parts.length) setTimeout(next, 100); else req.end(); };
+    next();
+  });
+  const r = await done;
+  assert.equal(r.status, 200);
+  assert.equal(r.json.file.size, 4000);
+  assert.deepEqual(a.engine.messages(inbox).map((m) => m.file.size), [4000]);
   await close();
 });

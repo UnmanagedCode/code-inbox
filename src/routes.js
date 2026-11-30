@@ -41,6 +41,7 @@ export const STATUS = {
   RECORD_TOO_LARGE: 413,
   PAYLOAD_TOO_LARGE: 413,
   FILE_TOO_LARGE: 413,
+  UPLOAD_STALLED: 408,
   CONDUCTOR_UNAVAILABLE: 503,
 };
 
@@ -107,6 +108,7 @@ export function buildRoutes({ engine, notifier, cc, mcp }) {
   ];
 }
 
-export function createApp({ engine, notifier, cc, mcp, distDir, log }) {
-  return createServer({ routes: buildRoutes({ engine, notifier, cc, mcp }), distDir, statusFor, log });
+// `uploadStallMs` overrides UPLOAD_STALL_MS (tests).
+export function createApp({ engine, notifier, cc, mcp, distDir, uploadStallMs, log }) {
+  return createServer({ routes: buildRoutes({ engine, notifier, cc, mcp }), distDir, statusFor, ...(uploadStallMs ? { uploadStallMs } : {}), log });
 }
