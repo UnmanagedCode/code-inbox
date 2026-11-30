@@ -213,16 +213,40 @@ describe('ComposeBox', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  // Invariant: text typed before attaching goes first, as its own message; the file follows.
-  it('sends typed text first as its own message, then the file', async () => {
+  // Invariant: text typed before attaching goes first, as its own message, and the upload starts only once that send
+  // has answered. From the text send until the upload settles, Send and Attach are disabled and a second attach is
+  // ignored: one send, one upload.
+  it('sends typed text first, then the file; Send and Attach wait for both', async () => {
     vi.stubGlobal('XMLHttpRequest', FakeXhr);
-    const calls = stubFetch(() => ({ status: 200, body: { id: 't1', inbox: FILES } }));
+    const calls: Call[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      await gate;
+      return new Response(JSON.stringify({ id: 't1', inbox: FILES }), { status: 200 });
+    }));
     render(<ComposeBox inboxId={FILES} onSent={() => {}} />);
+    const sendButton = () => screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
+    const attachButton = () => screen.getByRole('button', { name: 'Attach file' }) as HTMLButtonElement;
     type('see the attached');
     attach();
-    await waitFor(() => expect(FakeXhr.last).not.toBeNull());
+    await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls.map((c) => [c.url, JSON.parse(String(c.init.body))])).toEqual([[`api/inboxes/${FILES}/messages`, { body: 'see the attached' }]]);
-    expect(box().value).toBe('');
+    expect(FakeXhr.all).toHaveLength(0);
+    expect([sendButton().disabled, attachButton().disabled]).toEqual([true, true]);
+    attach('second.pdf');
+    release();
+    await waitFor(() => expect(FakeXhr.all).toHaveLength(1));
+    expect(FakeXhr.last!.url).toBe(`api/inboxes/${FILES}/files?name=report.pdf`);
+    type('more');
+    expect([sendButton().disabled, attachButton().disabled]).toEqual([true, true]);
+    act(() => FakeXhr.last!.answer(200, { id: 'm1', inbox: FILES, file: { name: 'report.pdf', size: 9, sha256: 'c'.repeat(64) } }));
+    await waitFor(() => expect(attachButton().disabled).toBe(false));
+    expect(sendButton().disabled).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(FakeXhr.all).toHaveLength(1);
+    type(''); // no draft left for the next test
   });
 
   // Invariant: Cancel aborts the upload: the request is cancelled, the row goes, and a cancel is no error.

@@ -340,3 +340,34 @@ describe('InboxView scrolling', () => {
     expect(screen.queryByRole('button', { name: /↓/ })).toBeNull();
   });
 });
+
+// Invariant: the list shows the answer to the latest load, never an older one that arrives after it: here a poll
+// started before a file's Delete answers last with the file still held, and the card stays as Delete left it.
+describe('InboxView loads', () => {
+  it('drops a load that answers after a newer one', async () => {
+    const file = (state: 'held' | 'none') => ({ name: 'report.pdf', size: 10, sha256: 'd'.repeat(64), state, have: state === 'held' ? 10 : 0, error: null, publish: null });
+    const listOf = (state: 'held' | 'none') => ({ inbox: INBOX.id, messages: [{ id: 'm'.repeat(32), seq: 1, ts: 1_700_000_000_000, body: '', sender: { fp: PEER, name: 'bob' }, file: file(state) }] });
+    const loads: Array<(list: unknown) => void> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'POST') return new Response(JSON.stringify({ state: 'none' }), { status: 200 });
+      const list = await new Promise((resolve) => loads.push(resolve));
+      return new Response(JSON.stringify(list), { status: 200 });
+    }));
+    render(<InboxView inbox={INBOX} state={STATE} refresh={() => {}} back={() => {}} />);
+    await waitFor(() => expect(loads).toHaveLength(1));
+    act(() => loads[0](listOf('held')));
+    await screen.findByRole('link', { name: 'Download report.pdf' });
+    // A poll goes out (the page becomes visible again) and has not answered when the human deletes the file.
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(loads).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
+    await waitFor(() => expect(loads).toHaveLength(3));
+    act(() => loads[2](listOf('none')));
+    await screen.findByRole('button', { name: 'Fetch report.pdf' });
+    act(() => loads[1](listOf('held')));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole('button', { name: 'Fetch report.pdf' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Download report.pdf' })).toBeNull();
+  });
+});

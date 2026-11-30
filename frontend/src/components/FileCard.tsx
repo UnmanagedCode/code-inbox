@@ -47,7 +47,7 @@ export function FileCard({ inboxId, msgId, file, own, onChange }: { inboxId: str
   } else {
     status = (
       <>
-        <a href={fileUrl(inboxId, msgId)} download={file.name} aria-label={`Download ${file.name}`}>Download</a>
+        <a href={fileUrl(inboxId, msgId)} download aria-label={`Download ${file.name}`}>Download</a>
         {del}
       </>
     );

@@ -31,6 +31,11 @@ export const SECURITY_HEADERS = {
 // so an oversize message body reaches the engine and is refused there (BODY_TOO_LARGE), as it is through MCP.
 export const MAX_REQUEST_BYTES = 256 * 1024;
 
+// How long an upload's body may go silent before the request is ended and its partial file removed: an idle limit, so
+// a slow upload that keeps sending is never cut off, and one whose client went away (cc's proxy keeps the connection
+// open after the browser cancels) does not wait forever.
+export const UPLOAD_STALL_MS = 60_000;
+
 export function sendText(res, status, text, type = 'text/plain; charset=utf-8') {
   if (res.headersSent) return res.end();
   res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type': type });
@@ -113,7 +118,7 @@ const pathnameOf = (target) => { try { return new URL(target, 'http://localhost'
 // `routes`: [{method, path: RegExp, mutating?, raw?: {maxBytes}, handler({params, query, body, stream}) → value |
 // {status, body} | {download: {path, size, name}}}]. A raw route is mutating and takes application/octet-stream: its
 // handler gets the request as `stream`. `statusFor(err)` maps a thrown error to its HTTP status.
-export function createServer({ routes, distDir, statusFor, log = console }) {
+export function createServer({ routes, distDir, statusFor, uploadStallMs = UPLOAD_STALL_MS, log = console }) {
   async function dispatch(req, res) {
     const pathname = pathnameOf(req.url);
     if (pathname === null) return sendJson(res, 400, { error: 'malformed request target', code: 'BAD_REQUEST' });
@@ -126,8 +131,10 @@ export function createServer({ routes, distDir, statusFor, log = console }) {
       if (route.method !== req.method) continue;
       let body;
       if (route.raw) {
-        // The body is not read on any refusal: the connection closes once the answer is out.
+        // The body is not read on any refusal: the connection closes once the answer is out. A body that goes silent
+        // for uploadStallMs ends the request (the handler's read fails and removes what it wrote).
         endAfterAnswer(req, res);
+        req.setTimeout(uploadStallMs, () => req.destroy(new Error(`the upload sent nothing for ${uploadStallMs} ms`)));
         const refusal = crossSiteRefusal(req.headers);
         if (refusal) return sendJson(res, 403, { error: `cross-site request refused: ${refusal}`, code: 'FORBIDDEN' });
         if (!OCTET_TYPE.test((req.headers['content-type'] ?? '').trim())) return sendJson(res, 415, { error: 'Content-Type must be application/octet-stream', code: 'UNSUPPORTED_MEDIA_TYPE' });

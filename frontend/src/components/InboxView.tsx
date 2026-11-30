@@ -1,4 +1,4 @@
-import { useCallback, useId, useState } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
 import { api, describe } from '../api';
 import type { Inbox, Message, State } from '../types';
 import { who } from '../format';
@@ -67,8 +67,15 @@ export function InboxView({ inbox, state, refresh, back }: { inbox: Inbox; state
   const [error, setError] = useState<string | null>(null);
   const [showMembers, setShowMembers] = useState(false);
   const membersId = useId();
+  // The poll and every file action load the list; only the latest load's answer is shown, so an older one answering
+  // late (a poll in flight when a file was deleted) never puts back what has changed since.
+  const latest = useRef(0);
   const load = useCallback(() => {
-    api.messages(inbox.id).then((r) => { setMessages(r.messages); setError(null); }, (e) => setError(describe(e)));
+    const n = ++latest.current;
+    api.messages(inbox.id).then(
+      (r) => { if (n === latest.current) { setMessages(r.messages); setError(null); } },
+      (e) => { if (n === latest.current) setError(describe(e)); },
+    );
   }, [inbox.id]);
   usePoll(load, POLL_MS, [inbox.id]);
   const { ref, onScroll, away, room, fresh, toLatest, stickNext } = useStickToBottom(messages?.at(-1)?.id ?? null);

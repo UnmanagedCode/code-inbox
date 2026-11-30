@@ -16,6 +16,9 @@ export function ComposeBox({ inboxId, onSent }: { inboxId: string; onSent: () =>
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [upload, setUpload] = useState<{ name: string; loaded: number; total: number; abort: () => void } | null>(null);
+  // From the start of an attach (its text send included) until its upload settles: Send and Attach wait, one at a time.
+  const [attaching, setAttaching] = useState(false);
+  const attachingNow = useRef(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const hintId = useId();
@@ -31,7 +34,7 @@ export function ComposeBox({ inboxId, onSent }: { inboxId: string; onSent: () =>
   }, [text]);
 
   async function send() {
-    if (blank || busy) return;
+    if (blank || busy || attachingNow.current) return;
     setBusy(true);
     try {
       await api.send(inboxId, text);
@@ -48,27 +51,35 @@ export function ComposeBox({ inboxId, onSent }: { inboxId: string; onSent: () =>
   }
 
   async function attach(file: File) {
+    if (busy || attachingNow.current) return;
+    attachingNow.current = true;
+    setAttaching(true);
     setError(null);
-    if (!blank) {
+    try {
+      if (!blank) {
+        try {
+          await api.send(inboxId, text);
+          drafts.delete(inboxId);
+          setText('');
+          onSent();
+        } catch (e) {
+          setError(describe(e));
+          return;
+        }
+      }
+      const up = uploadFile(inboxId, file, file.name, (loaded, total) => setUpload((u) => u && { ...u, loaded, total }));
+      setUpload({ name: file.name, loaded: 0, total: file.size, abort: up.abort });
       try {
-        await api.send(inboxId, text);
-        drafts.delete(inboxId);
-        setText('');
+        await up.done;
         onSent();
       } catch (e) {
-        setError(describe(e));
-        return;
+        if (!(e instanceof ApiError && e.code === 'CANCELLED')) setError(describe(e));
+      } finally {
+        setUpload(null);
       }
-    }
-    const up = uploadFile(inboxId, file, file.name, (loaded, total) => setUpload((u) => u && { ...u, loaded, total }));
-    setUpload({ name: file.name, loaded: 0, total: file.size, abort: up.abort });
-    try {
-      await up.done;
-      onSent();
-    } catch (e) {
-      if (!(e instanceof ApiError && e.code === 'CANCELLED')) setError(describe(e));
     } finally {
-      setUpload(null);
+      attachingNow.current = false;
+      setAttaching(false);
     }
   }
 
@@ -96,8 +107,8 @@ export function ComposeBox({ inboxId, onSent }: { inboxId: string; onSent: () =>
         </div>
         <input ref={picker} type="file" hidden aria-label="File to attach"
           onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void attach(f); }} />
-        <button type="button" disabled={busy || !!upload} onClick={() => picker.current?.click()}>Attach file</button>
-        <button type="submit" data-variant="primary" disabled={busy || blank}>{busy ? 'Sending…' : 'Send'}</button>
+        <button type="button" disabled={busy || attaching} onClick={() => picker.current?.click()}>Attach file</button>
+        <button type="submit" data-variant="primary" disabled={busy || blank || attaching}>{busy ? 'Sending…' : 'Send'}</button>
       </div>
       <p id={hintId} className="muted compose-hint">Enter to send · Shift+Enter for a new line</p>
     </form>

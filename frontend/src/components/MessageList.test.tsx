@@ -133,13 +133,13 @@ describe('MessageList', () => {
     await waitFor(() => expect(urls).toEqual([`${base}/fetch`]));
   });
 
-  // Invariant (held): a held file downloads from its relative URL, saved under its name, and can be deleted after a
-  // confirmation.
+  // Invariant (held): a held file downloads from its relative URL as a download whose name the server's
+  // Content-Disposition gives (a valueless download attribute), and can be deleted after a confirmation.
   it('held: Download and Delete', async () => {
     const urls = stubFetch();
     card(file({ state: 'held', have: 2048 }));
     const link = screen.getByRole('link', { name: 'Download report.pdf' });
-    expect([link.getAttribute('href'), link.getAttribute('download')]).toEqual([base, 'report.pdf']);
+    expect([link.getAttribute('href'), link.getAttribute('download')]).toEqual([base, '']);
     fireEvent.click(screen.getByRole('button', { name: 'Delete file' }));
     expect(urls).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));

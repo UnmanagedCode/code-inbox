@@ -107,6 +107,7 @@ export function buildRoutes({ engine, notifier, cc, mcp }) {
   ];
 }
 
-export function createApp({ engine, notifier, cc, mcp, distDir, log }) {
-  return createServer({ routes: buildRoutes({ engine, notifier, cc, mcp }), distDir, statusFor, log });
+// `uploadStallMs` overrides UPLOAD_STALL_MS (tests).
+export function createApp({ engine, notifier, cc, mcp, distDir, uploadStallMs, log }) {
+  return createServer({ routes: buildRoutes({ engine, notifier, cc, mcp }), distDir, statusFor, ...(uploadStallMs ? { uploadStallMs } : {}), log });
 }
