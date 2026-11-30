@@ -45,6 +45,23 @@ describe('TransportPanel', () => {
     ]);
   });
 
+  // Invariant: choosing WebSocket posts listen.proto 'ws' (the select is reachable by its accessible name), and a saved
+  // ws listener starts the select on WebSocket.
+  it('choosing WebSocket posts listen.proto ws', async () => {
+    const calls = stubFetch();
+    const refresh = vi.fn();
+    const { unmount } = render(<TransportPanel state={network()} refresh={refresh} />);
+    const select = screen.getByRole('combobox', { name: 'Protocol' }) as HTMLSelectElement;
+    expect(select.value).toBe('tcp');
+    fireEvent.change(select, { target: { value: 'ws' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save listener' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual([{ url: 'api/network', body: { listen: { host: '127.0.0.1', port: 47821, proto: 'ws' }, connections: [] } }]);
+    unmount();
+    render(<TransportPanel state={network({ listen: { host: '127.0.0.1', port: 47821, proto: 'ws' } })} refresh={refresh} />);
+    expect((screen.getByRole('combobox', { name: 'Protocol' }) as HTMLSelectElement).value).toBe('ws');
+  });
+
   // Invariant: Add and Remove post the saved listener with the edited connection list.
   it('Add and Remove post the saved listener with the edited list', async () => {
     const calls = stubFetch();

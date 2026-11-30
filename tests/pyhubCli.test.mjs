@@ -21,7 +21,7 @@ const CLIS = [
   { name: 'node', cmd: process.execPath, args: [path.join(ROOT, 'hub.js')], usage: /usage: node hub\.js/ },
   { name: 'py', cmd: PYTHON, args: ['-m', 'code_inbox_hub'], usage: /usage: python -m code_inbox_hub/, skip: PY_SKIP },
 ];
-const LISTENING = /^code-inbox hub listening on (\S+):(\d+)$/;
+const LISTENING = /^code-inbox hub listening on (?:ws:\/\/\[?)?([^\s\]]+?)\]?:(\d+)\/?$/;
 
 // Spawns the CLI; `line` resolves its first stdout line, `done` its exit.
 const CLI_BATCH = 8;
@@ -82,7 +82,7 @@ for (const cli of CLIS) {
         } else {
           // hub.js installs its signal handlers after it prints: a SIGTERM that lands first ends it by the signal.
           assert.ok(r.code === 0 || (cli.name === 'node' && r.signal === 'SIGTERM'), `${label}: exit ${r.code} ${r.signal}: ${r.err}`);
-          assert.match(r.out, /^code-inbox hub listening on \S+:\d+\n$/, label);
+          assert.match(r.out, c.proto === 'ws' ? /^code-inbox hub listening on ws:\/\/\S+:\d+\/\n$/ : /^code-inbox hub listening on (?!ws:)\S+:\d+\n$/, label);
           assert.equal(r.err, '', label);
         }
       }
@@ -110,6 +110,17 @@ for (const cli of CLIS) {
       assert.equal(hub.host, 'localhost');
       hub.child.kill('SIGTERM');
       assert.equal((await hub.done).err, '');
+    });
+
+    // Invariant: with --proto ws, loopback stays silent (the tunnel case) and a non-loopback host still warns.
+    await t.test('--proto ws: silent on loopback, a warning off it', { skip: cli.skip }, async (st) => {
+      const quiet = await listening(st, cli, ['--proto', 'ws', '--port', '0']);
+      quiet.child.kill('SIGTERM');
+      assert.equal((await quiet.done).err, '');
+      const loud = await listening(st, cli, ['--proto', 'ws', '--host', '0.0.0.0', '--port', '0']);
+      await waitFor(() => loud.stderr().includes('\n'), 'the warning');
+      loud.child.kill('SIGTERM');
+      assert.match((await loud.done).err, /^code-inbox hub: 0\.0\.0\.0 is not loopback: the port is open to the network/);
     });
 
     // Invariant: a host that is not loopback is announced as open to the network, on stderr.

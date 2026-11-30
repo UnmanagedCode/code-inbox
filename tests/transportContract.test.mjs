@@ -97,12 +97,13 @@ const networkTransport = (identity, _shareDir, view, store, config) => createNet
 });
 const listenerOf = (node) => `127.0.0.1:${node.transport.stats().listening.port}`;
 // A loopback hub around the network, for the implementations that use one.
-const withHub = (configure) => () => {
+const withHub = (configure, proto = 'tcp') => () => {
   const at = { hub: null, addr: null };
   return {
     async setup() {
-      at.hub = createHub({ port: 0 });
-      at.addr = `127.0.0.1:${(await at.hub.listen()).port}`;
+      at.hub = createHub({ port: 0, proto });
+      const { port } = await at.hub.listen();
+      at.addr = proto === 'ws' ? `ws://127.0.0.1:${port}/` : `127.0.0.1:${port}`;
     },
     teardown: () => at.hub.close(),
     makeTransport: networkTransport,
@@ -116,7 +117,14 @@ const IMPLEMENTATIONS = {
     makeTransport: networkTransport,
     configure: (engine, _shareDir, i, nodes) => engine.setNetwork(i === 0 ? { listen: { port: 0 } } : { listen: null, connections: [listenerOf(nodes[0])] }),
   }),
+  // The same over WebSocket: a ws listener dialed at a ws:// address.
+  'direct-ws': () => ({
+    makeTransport: networkTransport,
+    configure: (engine, _shareDir, i, nodes) => engine.setNetwork(i === 0 ? { listen: { port: 0, proto: 'ws' } } : { listen: null, connections: [`ws://${listenerOf(nodes[0])}/`] }),
+  }),
   hub: withHub((engine, _i, _nodes, hub) => engine.setNetwork({ listen: null, connections: [hub] })),
+  // The same through a hub that speaks WebSocket (--proto ws), reached at its ws:// address.
+  'hub-ws': withHub((engine, _i, _nodes, hub) => engine.setNetwork({ listen: null, connections: [hub] }), 'ws'),
   mixed: withHub((engine, i, nodes, hub) => engine.setNetwork(i === 0 ? { listen: { port: 0 }, connections: [hub] } : { listen: null, connections: [listenerOf(nodes[0]), hub] })),
 };
 
@@ -285,7 +293,7 @@ test('memoryPush: an offline recipient gets the record from the outbox on peerOn
 // ---- files ----
 
 // Every implementation carries file bytes.
-const CARRIES_FILES = { fileShare: true, memoryPush: true, direct: true, hub: true, mixed: true };
+const CARRIES_FILES = { fileShare: true, memoryPush: true, direct: true, 'direct-ws': true, hub: true, 'hub-ws': true, mixed: true };
 
 const sha256Of = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 async function collect(iterable) {

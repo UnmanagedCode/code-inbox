@@ -1,7 +1,13 @@
-// The listener link of a network endpoint (docs/transport.md → Network endpoint): one TCP server whose accepted
-// sockets become `accept` sessions with via 'direct'. `createServer` is net.createServer unless injected (tests).
+import { listenProto } from './addr.js';
+import { wsServer } from './ws.js';
 
-export function listenerLink({ host, port, createServer }) {
+// The listener link of a network endpoint (docs/transport.md → The listener): one TCP server whose accepted sockets
+// become `accept` sessions with via 'direct', speaking raw TCP or, with proto 'ws', WebSocket (ws.js) for a tunnel
+// to front. `proto` is the listen config's (absent for tcp: the canonical form, carried into `listening` as given).
+// `createServer` is net.createServer unless injected (tests).
+
+export function listenerLink({ host, port, proto, createServer }) {
+  const ws = listenProto({ proto }) === 'ws';
   return (core) => {
     const { log } = core;
     let server = null;
@@ -19,7 +25,7 @@ export function listenerLink({ host, port, createServer }) {
 
     function listen() {
       if (listening) return listening;
-      const srv = createServer((socket) => { core.accept(socket, { via: 'direct' }); });
+      const srv = createServer((socket) => { core.accept(ws ? wsServer(socket) : socket, { via: 'direct' }); });
       server = srv;
       listening = new Promise((resolve, reject) => {
         const failed = (err) => { forget(srv); reject(err); };
@@ -54,7 +60,7 @@ export function listenerLink({ host, port, createServer }) {
       dial: none,
       announceChanged() {},
       present: () => [],
-      status: () => ({ listening: server && boundPort !== null ? { host, port: boundPort } : null }),
+      status: () => ({ listening: server && boundPort !== null ? { host, port: boundPort, ...(proto === undefined ? {} : { proto }) } : null }),
     };
   };
 }

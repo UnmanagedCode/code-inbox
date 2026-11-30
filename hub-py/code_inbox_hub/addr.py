@@ -7,6 +7,7 @@ from . import jsjson
 from .wire import WIRE, pattern
 
 HOSTNAME_RE = pattern(WIRE['addr']['HOSTNAME_RE'])
+PROTOS = WIRE['addr']['PROTOS']
 _IPV4_RE = re.compile(r'(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])){3}', re.ASCII)
 _ZONE_RE = re.compile(r'%[0-9A-Za-z.:-]+', re.ASCII)
 
@@ -54,10 +55,12 @@ def is_loopback_host(host):
     return ip is not None and ip in _V4_LOOPBACK
 
 
-def validate_hub_listen(host, port):
-    """(host, port) as given, or HubInvalid."""
+def validate_hub_listen(host, port, proto):
+    """(host, port, proto) as given, or HubInvalid. `proto` is one of PROTOS exactly."""
     if not is_host(host):
         raise HubInvalid('host must be an IP address or a hostname')
     if not jsjson.is_safe_integer(port) or not 0 <= port <= 65535:
         raise HubInvalid('port must be an integer 0–65535')
-    return host, int(port)
+    if not isinstance(proto, str) or proto not in PROTOS:
+        raise HubInvalid(f"proto must be {' or '.join(PROTOS)}")
+    return host, int(port), proto

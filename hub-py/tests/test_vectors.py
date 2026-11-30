@@ -11,6 +11,7 @@ from code_inbox_hub import frames
 from code_inbox_hub.frames import BinaryFrame, FrameError, Decoder, encode_frame, encode_hub_data, parse_hub_data, parse_hub_frame
 from code_inbox_hub.handshake import proof_bytes, verify_proofs
 from code_inbox_hub import records
+from code_inbox_hub import ws
 from code_inbox_hub.records import decode_announce
 
 VECTORS = Path(__file__).resolve().parents[2] / 'wire' / 'vectors'
@@ -150,10 +151,81 @@ class AddrVectors(unittest.TestCase):
             self.assertEqual(is_loopback_host(c['host']), c['ok'], f"isLoopbackHost {c['host']!r}")
         for c in v['validateHubListen']:
             if c['ok']:
-                self.assertEqual(validate_hub_listen(c['host'], c['port']), (c['host'], c['port']), str(c))
+                self.assertEqual(validate_hub_listen(c['host'], c['port'], c['proto']), (c['host'], c['port'], c['proto']), str(c))
             else:
                 with self.assertRaises(HubInvalid, msg=str(c)):
-                    validate_hub_listen(c['host'], c['port'])
+                    validate_hub_listen(c['host'], c['port'], c.get('proto'))
+
+
+def ws_bytes(p):
+    """A ws vector's bytes: hex, or {fill: hex pattern, len}; a list is concatenated."""
+    if isinstance(p, list):
+        return b''.join(ws_bytes(x) for x in p)
+    if isinstance(p, str):
+        return bytes.fromhex(p)
+    pat = bytes.fromhex(p['fill'])
+    return (pat * (p['len'] // len(pat) + 1))[:p['len']]
+
+
+def ws_out(o):
+    if o['op'] in ('data', 'ping'):
+        return {'op': o['op'], 'hex': ws_bytes(o).hex() if 'fill' in o else o['hex']}
+    return o
+
+
+class WsVectors(unittest.TestCase):
+    """The server-side rows of wire/vectors/ws.json: what the hub does as a WebSocket server."""
+
+    def test_constants_are_the_specs(self):
+        self.assertEqual((ws.WS_GUID, ws.WS_PAYLOAD_MAX, ws.WS_HANDSHAKE_MAX), tuple(wire.WIRE['ws'][k] for k in ('WS_GUID', 'WS_PAYLOAD_MAX', 'WS_HANDSHAKE_MAX')))
+
+    def test_accept(self):
+        """Sec-WebSocket-Accept is base64(sha1(key + WS_GUID))."""
+        for c in vector('ws')['accept']:
+            self.assertEqual(ws.ws_accept(c['key']), c['accept'], c['key'])
+
+    def test_request(self):
+        """An upgrade request is accepted (any path) or refused with the vectors' status; an incomplete head waits."""
+        for c in vector('ws')['request']:
+            raw = bytes.fromhex(c['hex']) if 'hex' in c else c['head'].encode('latin-1')
+            r = ws.parse_upgrade_request(raw)
+            if c['ok']:
+                self.assertEqual((r[0], r[2], r[3]), ('ok', c['path'], b''), c['name'])
+                self.assertIsNone(ws.parse_upgrade_request(raw[:-1]), c['name'])
+            else:
+                self.assertEqual(r, ('refuse', c['status']), c['name'])
+
+    def test_decode(self):
+        """The server-side decode rows, whole and split at each listed offset. They cover every length form (7, 16
+        and 64 bits) and the WS_LIMIT guard, so the hub's decoder is pinned on each path."""
+        rows = [c for c in vector('ws')['decode'] if c['role'] == 'server']
+        forms = {ws_bytes(c['input'])[1] & 0x7F for c in rows}
+        self.assertTrue({126, 127} <= forms and min(forms) < 126, sorted(forms))
+        self.assertTrue(any(c.get('error') == 'WS_LIMIT' for c in rows))
+        for c in rows:
+            data = ws_bytes(c['input'])
+            for at in [None, *c.get('splits', [])]:
+                d = ws.WsDecoder()
+                got, error = [], None
+                try:
+                    for chunk in ([data] if at is None else [data[:at], data[at:]]):
+                        d.push(chunk)
+                        while (f := d.next()) is not None:
+                            got.append({'op': f[0], 'hex': f[1].hex()} if f[0] in ('data', 'ping') else {'op': 'pong'} if f[0] == 'pong' else {'op': 'close', 'code': f[1]})
+                except ws.WsError as err:
+                    error = {'code': err.code, 'closeCode': err.close_code}
+                label = f"{c['name']} (split {at})"
+                self.assertEqual(got, [ws_out(o) for o in c['out']], label)
+                self.assertEqual(error, {'code': c['error'], 'closeCode': c['closeCode']} if 'error' in c else None, label)
+
+    def test_encode(self):
+        """A server write becomes unmasked binary FIN frames of at most WS_PAYLOAD_MAX; a close carries its code."""
+        for c in vector('ws')['encode']:
+            if c['role'] == 'server':
+                self.assertEqual([f.hex() for f in ws.encode_ws_write(ws_bytes(c['payload']))], [ws_bytes(f).hex() for f in c['frames']], c['name'])
+        for c in vector('ws')['close']:
+            if c['role'] == 'server':
+                self.assertEqual(ws.close_frame(c['code']).hex(), c['hex'], c['name'])
 
 
 class SpecVectors(unittest.TestCase):

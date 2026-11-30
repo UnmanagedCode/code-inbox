@@ -1,10 +1,11 @@
 import net from 'node:net';
 import { CodedError } from '../errors.js';
 import { decodeRecord } from '../records.js';
-import { isHost } from '../transport/addr.js';
+import { PROTOS, isHost } from '../transport/addr.js';
 import { FrameError, STREAM_ID_MAX, encodeFrame, encodeHubData } from '../transport/frames.js';
 import { createHubConn } from '../transport/hubConn.js';
 import { SESSION_LIMITS } from '../transport/tcpSession.js';
+import { wsServer } from '../transport/ws.js';
 import { WIRE } from '../wire.js';
 
 // The hub (docs/hub.md): a standalone router every install can connect out to. Clients prove their fingerprints on
@@ -40,12 +41,13 @@ const defaultSchedule = (fn, ms) => {
   return () => clearTimeout(t);
 };
 
-// The host and port the hub listens on, or a CodedError HUB_INVALID. A wildcard host is allowed: that is how the
-// hub is exposed.
-export function validateHubListen({ host, port }) {
+// The host, port and proto the hub listens with, or a CodedError HUB_INVALID. A wildcard host is allowed: that is
+// how the hub is exposed. `proto` is one of PROTOS exactly: raw TCP, or WebSocket for a tunnel to front.
+export function validateHubListen({ host, port, proto }) {
   if (!isHost(host)) throw new CodedError('HUB_INVALID', 'host must be an IP address or a hostname');
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new CodedError('HUB_INVALID', 'port must be an integer 0–65535');
-  return { host, port };
+  if (!PROTOS.includes(proto)) throw new CodedError('HUB_INVALID', `proto must be ${PROTOS.join(' or ')}`);
+  return { host, port, proto };
 }
 
 const LOOPBACK = new net.BlockList();
@@ -58,10 +60,11 @@ export function isLoopbackHost(host) {
 }
 
 /**
+ * `proto` 'ws' carries every link inside WebSocket (ws.js), for a tunnel to front; 'tcp' is the raw stream.
  * `createServer` builds the listener (net.createServer); tests inject one to reach the accepted sockets.
  * → {listen(): Promise<{host, port}>, close(), stats()}
  */
-export function createHub({ host = '127.0.0.1', port = HUB_DEFAULT_PORT, limits = {}, schedule = defaultSchedule, createServer = net.createServer } = {}) {
+export function createHub({ host = '127.0.0.1', port = HUB_DEFAULT_PORT, proto = 'tcp', limits = {}, schedule = defaultSchedule, createServer = net.createServer } = {}) {
   const lim = { ...HUB_LIMITS, ...limits };
   // What the hub holds toward one link, at most: `dataMax` + `controlBufferMax`. Stream data is admitted up to
   // `dataMax` (every stream end at its cap; counted across the link, so ends of closed streams still unflushed count
@@ -200,8 +203,10 @@ export function createHub({ host = '127.0.0.1', port = HUB_DEFAULT_PORT, limits 
     for (const end of [...c.streams.values()]) dropPair(end, 'GONE');
   }
 
-  function accept(socket) {
-    if (links.size >= lim.maxLinks || handshaking() >= lim.maxHandshaking) { socket.destroy(); return; }
+  function accept(raw) {
+    if (links.size >= lim.maxLinks || handshaking() >= lim.maxHandshaking) { raw.destroy(); return; }
+    // Over WebSocket the hub's hello waits for the upgrade; `fits` reads the WebSocket's length (raw plus that wait).
+    const socket = proto === 'ws' ? wsServer(raw) : raw;
     const c = createHubConn({ socket, role: 'hub', limits: linkLimits, dropOverflow: true, onDrop: () => { counters.dropped += 1; }, schedule, onRegistered, onReady, onFrame, onClose });
     c.streams = new Map(); // s → {conn, s, bytes, peer}
     c.dataBytes = 0; // unflushed stream data toward this link, every end counted

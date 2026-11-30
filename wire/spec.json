@@ -81,7 +81,8 @@
     "DOMAIN": "code-inbox/tcp-proof/v1\u0000"
   },
   "addr": {
-    "HOSTNAME_RE": "^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+    "HOSTNAME_RE": "^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$",
+    "PROTOS": ["tcp", "ws"]
   },
   "hub": {
     "HUB_DEFAULT_PORT": 47822,
@@ -90,5 +91,10 @@
     "HUB_MAX_STREAMS": 64,
     "HUB_WRITE_BUFFER_MAX": 4194304,
     "HUB_CONTROL_BUFFER_MAX": 65536
+  },
+  "ws": {
+    "WS_GUID": "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+    "WS_PAYLOAD_MAX": 65536,
+    "WS_HANDSHAKE_MAX": 8192
   }
 }

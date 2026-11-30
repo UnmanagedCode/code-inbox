@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { loadIdentity } from '../src/identity.js';
 import { encodeRecord } from '../src/records.js';
@@ -13,6 +14,7 @@ import { proofSigner } from '../src/transport/handshake.js';
 import { HUB_STREAM_BUFFER_MAX } from '../src/transport/hubLink.js';
 import { createNetworkEndpoint } from '../src/transport/network.js';
 import { TCP_REQUEST_MS, TCP_WRITE_BUFFER_MAX } from '../src/transport/tcpSession.js';
+import { WS_PAYLOAD_MAX } from '../src/transport/ws.js';
 import { fakeClock, silentLog, tmpDir } from './helpers.mjs';
 import { relay } from './netHelpers.mjs';
 import { helloFrame, memCursors, rawConnect, rawPeer, stubSink, stubView, waitFor } from './tcpHelpers.mjs';
@@ -25,9 +27,9 @@ const MSG = '2'.repeat(32);
 const SMALL = { fileChunkBytes: 16 * 1024, fileWindowBytes: 256 * 1024, redialMinMs: 20, redialMaxMs: 40 };
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
-async function endpoint(t, { view = stubView(), listen = { port: 0 }, connections = [], limits = SMALL, schedule, now } = {}) {
+async function endpoint(t, { view = stubView(), listen = { port: 0 }, connections = [], limits = SMALL, schedule, now, connect } = {}) {
   const identity = await loadIdentity(tmpDir());
-  const e = createNetworkEndpoint({ listen, connections, limits, syncMs: 3_600_000, log: silentLog, ...(schedule ? { schedule } : {}), ...(now ? { now } : {}) });
+  const e = createNetworkEndpoint({ listen, connections, limits, syncMs: 3_600_000, log: silentLog, ...(schedule ? { schedule } : {}), ...(now ? { now } : {}), ...(connect ? { connect } : {}) });
   const transport = e.attach({ identity: proofSigner(identity), view, cursors: memCursors() });
   const sink = stubSink();
   await transport.start(sink);
@@ -36,14 +38,15 @@ async function endpoint(t, { view = stubView(), listen = { port: 0 }, connection
 }
 
 // A sender that listens and offers one file of `size` random bytes, and a fetcher connected to it (through `via`, a
-// relay, when given). `mayRead` is the sender's answer for the fetcher.
-async function pair(t, { size = 2 * 1024 * 1024, mayRead = () => true, via } = {}) {
+// relay, when given). `mayRead` is the sender's answer for the fetcher. `proto` 'ws': the sender's listener speaks
+// WebSocket and the fetcher dials its ws:// address. `limits` and `connect` reach both endpoints.
+async function pair(t, { size = 2 * 1024 * 1024, mayRead = () => true, via, proto = 'tcp', limits = SMALL, connect } = {}) {
   const bytes = crypto.randomBytes(size);
   const file = path.join(tmpDir(), 'blob');
   fs.writeFileSync(file, bytes);
-  const sender = await endpoint(t, { view: { ...stubView(), mayRead } });
-  const target = via ? await via(sender.port) : `127.0.0.1:${sender.port}`;
-  const fetcher = await endpoint(t, { listen: null, connections: [target], view: stubView({ contacts: [sender.fp] }) });
+  const sender = await endpoint(t, { view: { ...stubView(), mayRead }, listen: { port: 0, proto }, limits });
+  const target = via ? await via(sender.port) : proto === 'ws' ? `ws://127.0.0.1:${sender.port}/` : `127.0.0.1:${sender.port}`;
+  const fetcher = await endpoint(t, { listen: null, connections: [target], view: stubView({ contacts: [sender.fp] }), limits, connect });
   await fetcher.transport.sync();
   await waitFor(() => fetcher.e.stats().sessions.length === 1, 'a session');
   const offer = { route: ROUTE, msg: MSG, sha256: sha(bytes), size, path: file };
@@ -60,7 +63,8 @@ async function collect(iterable) {
 
 // Invariant (the budget that lets every hub stay unchanged): a whole window of fdata frames plus the largest JSON
 // frame fits a session's write buffer, and the same bytes as hub data frames fit both hubs' per-stream cap and a
-// client stream's hold cap; one whole fdata frame is exactly one hub data payload.
+// client stream's hold cap; one whole fdata frame is exactly one hub data payload. Over WebSocket the same bytes plus
+// their framing (at most 14 bytes per WS_PAYLOAD_MAX) still fit every one of them.
 test('the file window and a full frame fit every per-stream buffer', () => {
   assert.equal(4 + FILE_DATA_ID_BYTES + FILE_CHUNK_BYTES, HUB_CHUNK_BYTES, 'one fdata frame is one hub data payload');
   assert.equal(HUB_WRITE_BUFFER_MAX, WIRE.hub.HUB_WRITE_BUFFER_MAX);
@@ -71,13 +75,18 @@ test('the file window and a full frame fit every per-stream buffer', () => {
   assert.ok(E <= TCP_WRITE_BUFFER_MAX, `a session holds ${E} of ${TCP_WRITE_BUFFER_MAX}`);
   assert.ok(H <= HUB_WRITE_BUFFER_MAX, `a hub stream holds ${H} of ${HUB_WRITE_BUFFER_MAX}`);
   assert.ok(H <= HUB_STREAM_BUFFER_MAX, `a client stream holds ${H} of ${HUB_STREAM_BUFFER_MAX}`);
+  const ws = (n) => n + Math.ceil(n / WS_PAYLOAD_MAX) * 14;
+  assert.ok(ws(E) <= TCP_WRITE_BUFFER_MAX, `a session over ws holds ${ws(E)} of ${TCP_WRITE_BUFFER_MAX}`);
+  assert.ok(ws(H) <= HUB_WRITE_BUFFER_MAX, `a hub stream over ws holds ${ws(H)} of ${HUB_WRITE_BUFFER_MAX}`);
+  assert.ok(ws(H) <= HUB_STREAM_BUFFER_MAX, `a client stream over ws holds ${ws(H)} of ${HUB_STREAM_BUFFER_MAX}`);
   assert.equal(FILE_STALL_MS, TCP_REQUEST_MS);
 });
 
 // Invariant (credit bound, no starvation): a fetcher that stops pulling stalls the sender at exactly its window,
-// and records still cross the same session meanwhile; once it pulls again the file arrives byte-exact.
-test('a stalled consumer holds the sender at its window; records still flow; the file completes', async (t) => {
-  const { bytes, sender, fetcher, req } = await pair(t);
+// and records still cross the same session meanwhile; once it pulls again the file arrives byte-exact. The same over
+// a WebSocket session (direct, a ws listener).
+for (const proto of ['tcp', 'ws']) test(`a stalled consumer holds the sender at its window; records still flow; the file completes${proto === 'ws' ? ' (over ws)' : ''}`, async (t) => {
+  const { bytes, sender, fetcher, req } = await pair(t, { proto });
   const it = fetcher.transport.fetchFile(req())[Symbol.asyncIterator]();
   const first = await it.next();
   await waitFor(() => sender.e.stats().files.inFlightMax === SMALL.fileWindowBytes, 'the sender to reach its window');
@@ -92,6 +101,23 @@ test('a stalled consumer holds the sender at its window; records still flow; the
   assert.ok(Buffer.concat(parts).equals(bytes));
   assert.ok(sender.e.stats().files.inFlightMax <= SMALL.fileWindowBytes);
   assert.deepEqual([sender.e.stats().files.serving, fetcher.e.stats().files.fetching], [0, 0]);
+});
+
+// Invariant (wire overhead over WebSocket): with the shipped chunk size one fdata frame is one WebSocket frame, so a
+// file fetched over a direct ws session costs at most 0.1% more bytes on the fetcher's TCP socket than the file
+// itself (fdata and WebSocket headers, facks' answers, pings).
+test('a file over a ws session costs at most 0.1% on the wire', async (t) => {
+  const sockets = [];
+  const connect = (o) => { const s = net.connect(o); sockets.push(s); return s; };
+  const size = 8 * 1024 * 1024;
+  const { bytes, fetcher, req } = await pair(t, { size, proto: 'ws', limits: { redialMinMs: 20, redialMaxMs: 40 }, connect });
+  assert.equal(sockets.length, 1);
+  const before = sockets[0].bytesRead;
+  const got = await collect(fetcher.transport.fetchFile(req()));
+  assert.ok(got.equals(bytes));
+  const wire = sockets[0].bytesRead - before;
+  t.diagnostic(`ws wire overhead: ${wire} bytes for ${size} (ratio ${(wire / size).toFixed(5)})`);
+  assert.ok(wire <= size * 1.001, `${wire} bytes on the wire for ${size} (${((wire / size - 1) * 100).toFixed(3)}% overhead)`);
 });
 
 // Invariant (resume): a session that drops mid-transfer makes the fetch wait (FILE_WAITING); on the next session a

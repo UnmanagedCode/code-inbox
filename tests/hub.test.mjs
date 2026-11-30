@@ -797,7 +797,8 @@ eachHub('a hub restart: clients reconnect, re-register and deliver what waited',
   assert.equal((await second.hub.stats()).links, 2);
 });
 
-// Invariant: the hub is standalone: nothing it imports reaches the plugin host's modules.
+// Invariant: the hub is standalone: nothing it imports reaches the plugin host's modules (it may import pure transport
+// modules, the WebSocket carriage among them).
 test('the hub imports nothing of the plugin host', () => {
   const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const seen = new Set();
@@ -810,6 +811,7 @@ test('the hub imports nothing of the plugin host', () => {
   walk(path.join(root, 'hub.js'));
   const reached = [...seen].map((f) => path.relative(root, f));
   assert.ok(reached.includes(path.join('src', 'hub', 'hub.js')));
+  assert.ok(reached.includes(path.join('src', 'transport', 'ws.js')));
   const host = ['server.js', ...['engine', 'store', 'state', 'routes', 'http', 'mcp', 'notifier', 'cc', 'config'].map((m) => path.join('src', `${m}.js`))];
   assert.deepEqual(reached.filter((f) => host.includes(f)), []);
 });
@@ -831,9 +833,9 @@ async function hubEndpoint(t, addr, { contacts = [], limits } = {}) {
 // Invariant (the file credit keeps the hub unchanged, both hubs): files streamed through a hub to a receiver that
 // does not read stop at each transfer's credit window: no stream is closed LIMIT, no frame is dropped, and the hub holds
 // at most the windows plus framing toward the receiver. Records beside them still get through, and once the receiver
-// reads again both files arrive whole.
-eachHub('a file streamed through the hub to a corked receiver stops at the credit window and never closes the stream', async (t, impl) => {
-  const { hub, addr, accepted } = await impl.start(t);
+// reads again both files arrive whole. The same through a hub that speaks WebSocket (--proto ws).
+for (const proto of ['tcp', 'ws']) eachHub(`a file streamed through the hub to a corked receiver stops at the credit window and never closes the stream${proto === 'ws' ? ' (over ws)' : ''}`, async (t, impl) => {
+  const { hub, addr, accepted } = await impl.start(t, { proto });
   const limits = { fileChunkBytes: 16 * 1024, fileWindowBytes: 256 * 1024, fileStallMs: 60_000 };
   const ids = [await newIdentity(), await newIdentity()];
   const R = await hubEndpoint(t, addr, { contacts: ids.map((x) => x.fp), limits });

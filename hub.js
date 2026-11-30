@@ -1,19 +1,21 @@
-// The hub's command-line entry: `node hub.js --host H --port P` (docs/transport.md → Hub). Thin wiring over
+// The hub's command-line entry: `node hub.js --host H --port P --proto tcp|ws` (docs/hub.md → Running the hub). Thin wiring over
 // src/hub/hub.js, behind a direct-run guard like server.js. Imports nothing of the plugin host.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import net from 'node:net';
 import { HUB_DEFAULT_PORT, createHub, isLoopbackHost, validateHubListen } from './src/hub/hub.js';
 
-const USAGE = `usage: node hub.js [--host HOST] [--port PORT]
-  --host  the address to listen on (default 127.0.0.1; 0.0.0.0 or an interface IP exposes the hub)
-  --port  the TCP port (default ${HUB_DEFAULT_PORT}; 0 = ephemeral)`;
+const USAGE = `usage: node hub.js [--host HOST] [--port PORT] [--proto PROTO]
+  --host   the address to listen on (default 127.0.0.1; 0.0.0.0 or an interface IP exposes the hub)
+  --port   the TCP port (default ${HUB_DEFAULT_PORT}; 0 = ephemeral)
+  --proto  tcp (default) or ws: ws accepts WebSocket upgrades, for a TLS tunnel (cloudflared, Tailscale Funnel) to front`;
 
 // The listen config from argv, or null after printing why (and the usage) to stderr.
 function config(argv) {
   let values;
   try {
-    ({ values } = parseArgs({ args: argv, strict: true, options: { host: { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean' } } }));
+    ({ values } = parseArgs({ args: argv, strict: true, options: { host: { type: 'string' }, port: { type: 'string' }, proto: { type: 'string' }, help: { type: 'boolean' } } }));
   } catch (err) {
     console.error(`${err.message}\n${USAGE}`);
     return null;
@@ -21,7 +23,7 @@ function config(argv) {
   if (values.help) { console.log(USAGE); process.exit(0); }
   const port = values.port === undefined ? HUB_DEFAULT_PORT : /^\d{1,5}$/.test(values.port) ? Number(values.port) : NaN;
   try {
-    return validateHubListen({ host: values.host ?? '127.0.0.1', port });
+    return validateHubListen({ host: values.host ?? '127.0.0.1', port, proto: values.proto ?? 'tcp' });
   } catch (err) {
     console.error(`${err.message}\n${USAGE}`);
     return null;
@@ -33,8 +35,9 @@ async function main() {
   if (!cfg) process.exit(2);
   const hub = createHub(cfg);
   const { host, port } = await hub.listen();
-  console.log(`code-inbox hub listening on ${host}:${port}`);
-  if (!isLoopbackHost(host)) console.warn(`code-inbox hub: ${host} is not loopback: the port is open to the network, and records and metadata travel unencrypted`);
+  // The address a local client dials: host:port, or ws://HOST:PORT/ (an IPv6 host bracketed).
+  console.log(`code-inbox hub listening on ${cfg.proto === 'ws' ? `ws://${net.isIPv6(host) ? `[${host}]` : host}:${port}/` : `${host}:${port}`}`);
+  if (!isLoopbackHost(host)) console.warn(`code-inbox hub: ${host} is not loopback: the port is open to the network and its traffic (records and metadata) is plaintext; to expose the hub over TLS, keep it on loopback and front it with a tunnel (--proto ws)`);
   const stop = () => { hub.close(); process.exit(0); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

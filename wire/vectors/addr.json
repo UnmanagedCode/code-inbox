@@ -1,5 +1,5 @@
 {
- "description": "Address vectors shared by every hub implementation. isHost: a string is an IP address or a hostname. isLoopbackHost: reachable from this machine only (localhost, 127.0.0.0/8, ::1, and their IPv4-mapped forms), judged on parsed addresses. validateHubListen: {host, port} is accepted as given (ok: true) or refused HUB_INVALID (ok: false); a port that is not a JSON integer 0-65535 is refused.",
+ "description": "Address vectors. isHost, isLoopbackHost and validateHubListen are shared by every hub implementation; parseAddress is dial-side and run by the Node endpoint only (hubs never dial). isHost: a string is an IP address or a hostname. isLoopbackHost: reachable from this machine only (localhost, 127.0.0.0/8, ::1, and their IPv4-mapped forms), judged on parsed addresses. validateHubListen: {host, port, proto} is accepted as given (ok: true) or refused HUB_INVALID (ok: false); a port that is not a JSON integer 0-65535 is refused, and proto must be one of addr.PROTOS exactly (a missing proto is refused). parseAddress: a connection address `input` is refused (ok: false) or parsed (ok: true) into {proto, tls, host (unbracketed), port, path}, and `address` is its one normalized spelling (formatAddress): host:port as before, or ws:// / wss:// with a lowercased scheme and host, the port only when it is not the scheme's default (80 / 443), the path as given ('/' when absent).",
  "isHost": [
   {
    "host": "127.0.0.1",
@@ -320,101 +320,420 @@
   {
    "host": "127.0.0.1",
    "port": 0,
-   "ok": true
+   "ok": true,
+   "proto": "tcp"
   },
   {
    "host": "127.0.0.1",
    "port": 65535,
+   "ok": true,
+   "proto": "tcp"
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 47822,
+   "ok": true,
+   "proto": "tcp"
+  },
+  {
+   "host": "localhost",
+   "port": 1,
+   "ok": true,
+   "proto": "tcp"
+  },
+  {
+   "host": "0.0.0.0",
+   "port": 9000,
+   "ok": true,
+   "proto": "tcp"
+  },
+  {
+   "host": "::",
+   "port": 9000,
+   "ok": true,
+   "proto": "tcp"
+  },
+  {
+   "host": "example.com",
+   "port": 80,
+   "ok": true,
+   "proto": "tcp"
+  },
+  {
+   "host": "::1",
+   "port": 1,
+   "ok": true,
+   "proto": "tcp"
+  },
+  {
+   "host": "",
+   "port": 0,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "not a host",
+   "port": 80,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 65536,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "127.0.0.1",
+   "port": -1,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 1.5,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "127.0.0.1",
+   "port": "80",
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "127.0.0.1",
+   "port": null,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "127.0.0.1",
+   "port": true,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "[::1]",
+   "port": 80,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "host\n",
+   "port": 80,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": null,
+   "port": 80,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": 5,
+   "port": 80,
+   "ok": false,
+   "proto": "tcp"
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 47822,
+   "proto": "ws",
    "ok": true
   },
   {
    "host": "127.0.0.1",
    "port": 47822,
+   "proto": "tcp",
    "ok": true
   },
   {
-   "host": "localhost",
-   "port": 1,
-   "ok": true
+   "host": "127.0.0.1",
+   "port": 47822,
+   "proto": "TCP",
+   "ok": false
   },
   {
-   "host": "0.0.0.0",
+   "host": "127.0.0.1",
+   "port": 47822,
+   "proto": "WS",
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 47822,
+   "proto": "http",
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 47822,
+   "proto": "",
+   "ok": false
+  },
+  {
+   "host": "127.0.0.1",
+   "port": 47822,
+   "ok": false
+  }
+ ],
+ "parseAddress": [
+  {
+   "input": "127.0.0.1:47821",
+   "ok": true,
+   "address": "127.0.0.1:47821",
+   "proto": "tcp",
+   "tls": false,
+   "host": "127.0.0.1",
+   "port": 47821,
+   "path": null
+  },
+  {
+   "input": "Example.COM:9000",
+   "ok": true,
+   "address": "example.com:9000",
+   "proto": "tcp",
+   "tls": false,
+   "host": "Example.COM",
    "port": 9000,
-   "ok": true
+   "path": null
   },
   {
-   "host": "::",
+   "input": "[::1]:9000",
+   "ok": true,
+   "address": "[::1]:9000",
+   "proto": "tcp",
+   "tls": false,
+   "host": "::1",
    "port": 9000,
-   "ok": true
+   "path": null
   },
   {
+   "input": "ws://127.0.0.1:47821",
+   "ok": true,
+   "address": "ws://127.0.0.1:47821/",
+   "proto": "ws",
+   "tls": false,
+   "host": "127.0.0.1",
+   "port": 47821,
+   "path": "/"
+  },
+  {
+   "input": "ws://127.0.0.1:47821/any/path",
+   "ok": true,
+   "address": "ws://127.0.0.1:47821/any/path",
+   "proto": "ws",
+   "tls": false,
+   "host": "127.0.0.1",
+   "port": 47821,
+   "path": "/any/path"
+  },
+  {
+   "input": "ws://example.com",
+   "ok": true,
+   "address": "ws://example.com/",
+   "proto": "ws",
+   "tls": false,
    "host": "example.com",
    "port": 80,
-   "ok": true
+   "path": "/"
   },
   {
+   "input": "ws://example.com:80/",
+   "ok": true,
+   "address": "ws://example.com/",
+   "proto": "ws",
+   "tls": false,
+   "host": "example.com",
+   "port": 80,
+   "path": "/"
+  },
+  {
+   "input": "wss://foo.trycloudflare.com",
+   "ok": true,
+   "address": "wss://foo.trycloudflare.com/",
+   "proto": "ws",
+   "tls": true,
+   "host": "foo.trycloudflare.com",
+   "port": 443,
+   "path": "/"
+  },
+  {
+   "input": "WSS://Foo.trycloudflare.com:443",
+   "ok": true,
+   "address": "wss://foo.trycloudflare.com/",
+   "proto": "ws",
+   "tls": true,
+   "host": "Foo.trycloudflare.com",
+   "port": 443,
+   "path": "/"
+  },
+  {
+   "input": "wss://node.tailnet.ts.net:8443/inbox",
+   "ok": true,
+   "address": "wss://node.tailnet.ts.net:8443/inbox",
+   "proto": "ws",
+   "tls": true,
+   "host": "node.tailnet.ts.net",
+   "port": 8443,
+   "path": "/inbox"
+  },
+  {
+   "input": "wss://h.example:80/",
+   "ok": true,
+   "address": "wss://h.example:80/",
+   "proto": "ws",
+   "tls": true,
+   "host": "h.example",
+   "port": 80,
+   "path": "/"
+  },
+  {
+   "input": "ws://[::1]:9000/",
+   "ok": true,
+   "address": "ws://[::1]:9000/",
+   "proto": "ws",
+   "tls": false,
    "host": "::1",
-   "port": 1,
-   "ok": true
+   "port": 9000,
+   "path": "/"
   },
   {
-   "host": "",
-   "port": 0,
-   "ok": false
-  },
-  {
-   "host": "not a host",
+   "input": "ws://[2001:DB8::1]/x",
+   "ok": true,
+   "address": "ws://[2001:db8::1]/x",
+   "proto": "ws",
+   "tls": false,
+   "host": "2001:DB8::1",
    "port": 80,
+   "path": "/x"
+  },
+  {
+   "input": "wss://h.example/A%2Fb~c:@!$&'()*+,;=-._",
+   "ok": true,
+   "address": "wss://h.example/A%2Fb~c:@!$&'()*+,;=-._",
+   "proto": "ws",
+   "tls": true,
+   "host": "h.example",
+   "port": 443,
+   "path": "/A%2Fb~c:@!$&'()*+,;=-._"
+  },
+  {
+   "input": "http://h.example/",
    "ok": false
   },
   {
-   "host": "127.0.0.1",
-   "port": 65536,
+   "input": "https://h.example/",
    "ok": false
   },
   {
-   "host": "127.0.0.1",
-   "port": -1,
+   "input": "ftp://h.example",
    "ok": false
   },
   {
-   "host": "127.0.0.1",
-   "port": 1.5,
+   "input": "ws:/h.example",
    "ok": false
   },
   {
-   "host": "127.0.0.1",
-   "port": "80",
+   "input": "ws://",
    "ok": false
   },
   {
-   "host": "127.0.0.1",
-   "port": null,
+   "input": "ws:///x",
    "ok": false
   },
   {
-   "host": "127.0.0.1",
-   "port": true,
+   "input": "ws://:80/",
    "ok": false
   },
   {
-   "host": "[::1]",
-   "port": 80,
+   "input": "ws://user@h.example/",
    "ok": false
   },
   {
-   "host": "host\n",
-   "port": 80,
+   "input": "ws://user:pw@h.example/",
    "ok": false
   },
   {
-   "host": null,
-   "port": 80,
+   "input": "ws://h.example/?q=1",
    "ok": false
   },
   {
-   "host": 5,
-   "port": 80,
+   "input": "ws://h.example/x?",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/#f",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example:0/",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example:65536/",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example:/",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example:8x/",
+   "ok": false
+  },
+  {
+   "input": "ws://h_x.example/",
+   "ok": false
+  },
+  {
+   "input": "ws://[::1/",
+   "ok": false
+  },
+  {
+   "input": "ws://[h.example]/",
+   "ok": false
+  },
+  {
+   "input": "ws://::1/",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/a b",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/%zz",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/é",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example\\x",
+   "ok": false
+  },
+  {
+   "input": " ws://h.example/",
+   "ok": false
+  },
+  {
+   "input": "h.example",
+   "ok": false
+  },
+  {
+   "input": "h.example:0",
+   "ok": false
+  },
+  {
+   "input": "",
+   "ok": false
+  },
+  {
+   "input": ":80",
    "ok": false
   }
  ]

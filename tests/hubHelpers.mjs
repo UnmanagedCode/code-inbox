@@ -22,19 +22,24 @@ function sendData(link, s, bytes) {
   for (let i = 0; i < buf.length; i += HUB_CHUNK_BYTES) link.write(encodeHubData(s, buf.subarray(i, i + HUB_CHUNK_BYTES)));
 }
 
-// A real hub on 127.0.0.1:0. `createServer` reaches the accepted sockets (tests that cork them).
-export async function startHub(t, { limits, schedule, createServer, port = 0 } = {}) {
-  const hub = createHub({ port, limits, ...(schedule ? { schedule } : {}), ...(createServer ? { createServer } : {}) });
+// A real hub on 127.0.0.1:0. `createServer` reaches the accepted sockets (tests that cork them). `proto` 'ws' runs
+// it over WebSocket; `addr` is then its ws:// address.
+export async function startHub(t, { limits, schedule, createServer, port = 0, proto = 'tcp' } = {}) {
+  const hub = createHub({ port, proto, limits, ...(schedule ? { schedule } : {}), ...(createServer ? { createServer } : {}) });
   const bound = await hub.listen();
   t?.after(() => hub.close());
-  return { hub, port: bound.port, addr: `127.0.0.1:${bound.port}` };
+  return { hub, port: bound.port, addr: hubAddr(bound.port, proto) };
 }
+
+// A loopback hub's connection address for `proto`.
+export const hubAddr = (port, proto = 'tcp') => (proto === 'ws' ? `ws://127.0.0.1:${port}/` : `127.0.0.1:${port}`);
 
 // A raw hub link: hello, then (with identities) `register` proofs and `ok`. Collects every frame (decoded JSON, and
 // binary `data` as {t, s, b: bytes}; unvalidated) like tcpHelpers' rawConn. `sendData(s, bytes)` writes binary
-// `data`. `register: false` stops after the hello exchange.
-export async function rawHubLink(port, identities = [], { register = true } = {}) {
-  const conn = await rawConnect(port, { binary: HUB_DATA });
+// `data`. `register: false` stops after the hello exchange. `connect(port, opts)` opens the raw connection (rawConnect;
+// wsHelpers' rawWsConnect for a ws hub).
+export async function rawHubLink(port, identities = [], { register = true, connect = rawConnect } = {}) {
+  const conn = await connect(port, { binary: HUB_DATA });
   conn.sendData = (s, bytes) => sendData(conn, s, bytes);
   const theirs = await conn.nextOf('hello');
   const nonce = newHandshakeNonce();

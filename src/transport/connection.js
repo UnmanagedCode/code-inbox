@@ -1,7 +1,9 @@
-import { parseHostPort } from './addr.js';
+import net from 'node:net';
+import { parseAddress } from './addr.js';
 import { greet } from './greeting.js';
 import { createHubConn } from './hubConn.js';
 import { createHubSide } from './hubLink.js';
+import { wsClient } from './ws.js';
 
 // One configured connection of a network endpoint (docs/transport.md → Connections): an address and nothing else.
 // Each attempt connects, greets, and by the far end's hello becomes either a direct session with whoever proves
@@ -24,14 +26,24 @@ function sessionError(end) {
   return { code: 'CONNECTION_CLOSED', message: `the far end closed the connection during the handshake${by === 'peer' ? ` (${reason})` : ''}` };
 }
 
+// The byte pipe to `target` (a parseAddress result): a TCP socket, or WebSocket over TCP (ws://) or TLS (wss://:
+// verified against the default CA store, SNI unless an IP literal, ALPN http/1.1 so a front end never offers h2).
+function open(target, { connect, tlsConnect }) {
+  const { proto, tls, host, port, path } = target;
+  if (proto === 'tcp') return connect({ host, port });
+  const socket = tls ? tlsConnect({ host, port, ...(net.isIP(host) ? {} : { servername: host }), ALPNProtocols: ['http/1.1'] }) : connect({ host, port });
+  return wsClient({ socket, host, port, path, tls });
+}
+
 /**
- * → (core) => Link. `connect({host, port})` opens the socket (net.connect unless injected).
+ * → (core) => Link. `connect({host, port})` opens a TCP socket (net.connect unless injected); `tlsConnect` a wss://
+ * connection's TLS socket (tls.connect unless injected).
  * status() → {address, kind: 'peer'|'hub'|null, state, remote: [fp], error: {code, message}|null}; state is
  * 'connecting' (an attempt in progress), 'up', 'waiting' (a reconnect timer), 'idle' (peer mode: another direct
  * session serves everyone it reached) or 'stopped' (hub mode: replaced by a duplicate registration).
  */
-export function connectionLink({ address, connect }) {
-  const { host, port } = parseHostPort(address);
+export function connectionLink({ address, connect, tlsConnect }) {
+  const target = parseAddress(address);
   return (core) => {
     const { lim, now, schedule } = core;
     // Each session caps its own unflushed bytes (HubStream.writableLength); a hub link holds at most all of them.
@@ -95,7 +107,7 @@ export function connectionLink({ address, connect }) {
       a.settle = settle;
       current = a;
       state = 'connecting';
-      a.socket = connect({ host, port });
+      a.socket = open(target, { connect, tlsConnect });
       greet({ socket: a.socket, schedule, handshakeMs: lim.handshakeMs }).then((g) => {
         if (a !== current) { a.socket.destroy(); return; }
         kind = KIND[g.kind];

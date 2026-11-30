@@ -11,6 +11,7 @@ from .hubconn import create_hub_conn
 from .netio import create_server as default_create_server
 from .records import decode_announce
 from .wire import WIRE
+from .ws import WsLinkSocket
 
 HUB = WIRE['hub']
 SESSION = WIRE['session']
@@ -31,11 +32,11 @@ HUB_LIMITS = {
 
 
 class _Hub:
-    def __init__(self, host, port, limits, create_server):
+    def __init__(self, host, port, proto, limits, create_server):
         unknown = set(limits) - set(HUB_LIMITS)
         if unknown:
             raise ValueError(f'unknown hub limits: {sorted(unknown)}')
-        self.host, self.port = host, port
+        self.host, self.port, self.proto = host, port, proto
         self.lim = {**HUB_LIMITS, **limits}
         # What the hub holds toward one link, at most: `data_max` + `controlBufferMax`. Stream data is admitted up to
         # `data_max` (every stream end at its cap, counted across the link) and only while the whole total has room;
@@ -199,11 +200,14 @@ class _Hub:
         for end in list(c.streams.values()):
             self.drop_pair(end, 'GONE')
 
-    def accept(self, socket):
+    def accept(self, link):
         handshaking = sum(1 for c in self.links if not c.ready)
         if len(self.links) >= self.lim['maxLinks'] or handshaking >= self.lim['maxHandshaking']:
-            socket.destroy()
+            link.destroy()
             return
+        # Over WebSocket the hub's hello waits for the upgrade; `fits` reads the WebSocket's length (the link's plus
+        # that wait).
+        socket = WsLinkSocket(asyncio.get_running_loop(), link) if self.proto == 'ws' else link
         c = create_hub_conn(
             socket, self.link_limits, self.on_frame, self.on_close, drop_overflow=True, on_drop=self.count_drop,
             on_registered=self.on_registered, on_ready=self.on_ready)
@@ -262,7 +266,8 @@ class _Hub:
         }
 
 
-def create_hub(host='127.0.0.1', port=HUB_DEFAULT_PORT, limits=None, create_server=default_create_server):
-    """`create_server(accept)` builds the listener (netio.create_server); tests inject one to reach the accepted
-    sockets. → an object with `async listen() → {host, port}`, `close()`, `stats()`."""
-    return _Hub(host, port, limits or {}, create_server)
+def create_hub(host='127.0.0.1', port=HUB_DEFAULT_PORT, proto='tcp', limits=None, create_server=default_create_server):
+    """`proto` 'ws' carries every link inside WebSocket (ws.py), for a tunnel to front. `create_server(accept)`
+    builds the listener (netio.create_server); tests inject one to reach the accepted sockets. → an object with
+    `async listen() → {host, port}`, `close()`, `stats()`."""
+    return _Hub(host, port, proto, limits or {}, create_server)

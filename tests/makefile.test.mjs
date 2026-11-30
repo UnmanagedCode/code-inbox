@@ -52,13 +52,14 @@ test('make hub defaults to loopback, ignores HOST and PORT, and stops on SIGTERM
   assert.equal(await canConnect(Number(m[1])), false);
 });
 
-// Invariant: HUB_HOST and HUB_PORT, on the command line or in the environment, become hub.js's --host and --port.
-test('HUB_HOST and HUB_PORT map to hub.js flags', opts, () => {
-  const expected = /exec node hub\.js --host '0\.0\.0\.0' --port '9000'/;
-  const cli = make(['-n', 'hub', 'HUB_HOST=0.0.0.0', 'HUB_PORT=9000']);
+// Invariant: HUB_HOST, HUB_PORT and HUB_PROTO, on the command line or in the environment, become hub.js's --host,
+// --port and --proto.
+test('HUB_HOST, HUB_PORT and HUB_PROTO map to hub.js flags', opts, () => {
+  const expected = /exec node hub\.js --host '0\.0\.0\.0' --port '9000' --proto 'ws'/;
+  const cli = make(['-n', 'hub', 'HUB_HOST=0.0.0.0', 'HUB_PORT=9000', 'HUB_PROTO=ws']);
   assert.equal(cli.status, 0, cli.stderr);
   assert.match(cli.stdout, expected);
-  const viaEnv = make(['-n', 'hub'], { HUB_HOST: '0.0.0.0', HUB_PORT: '9000' });
+  const viaEnv = make(['-n', 'hub'], { HUB_HOST: '0.0.0.0', HUB_PORT: '9000', HUB_PROTO: 'ws' });
   assert.equal(viaEnv.status, 0, viaEnv.stderr);
   assert.match(viaEnv.stdout, expected);
 });
@@ -68,7 +69,7 @@ test('unset variables pass no flags', opts, () => {
   const r = make(['-n', 'hub'], { HOST: 'x', PORT: '1' });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^exec node hub\.js\s*$/m);
-  assert.doesNotMatch(r.stdout, /--host|--port/);
+  assert.doesNotMatch(r.stdout, /--host|--port|--proto/);
 });
 
 // Invariant: hub.js's refusal of a bad value reaches the caller as a non-zero exit with its usage.
@@ -91,7 +92,7 @@ test('make setup passes here and reports a missing node', opts, () => {
 test('make with no target prints help and exits', opts, () => {
   const r = make([]);
   assert.equal(r.status, 0, r.stderr);
-  for (const name of ['setup', 'hub', 'install', 'test', 'HUB_HOST', 'HUB_PORT']) assert.match(r.stdout, new RegExp(name));
+  for (const name of ['setup', 'hub', 'install', 'test', 'HUB_HOST', 'HUB_PORT', 'HUB_PROTO']) assert.match(r.stdout, new RegExp(name));
   assert.doesNotMatch(r.stdout, /listening on/);
 });
 

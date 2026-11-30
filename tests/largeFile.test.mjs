@@ -13,10 +13,10 @@ import { eachHub } from './hubImpls.mjs';
 import { netNode } from './netHelpers.mjs';
 import { waitFor } from './tcpHelpers.mjs';
 
-// A real file of FILE_MAX_BYTES, sent and fetched engine to engine on loopback, directly and through each hub. The
-// sender is another process (tests/fixtures/largeSender.mjs), as another install would be; the receiver (and the Node
-// hub, when it is the one) run here. Slow and disk-hungry (about 6 GiB per case, removed as it goes), so it runs only
-// with RUN_LARGE_FILE=1 (about a minute per case).
+// A real file of FILE_MAX_BYTES, sent and fetched engine to engine on loopback, directly and through each hub, over
+// raw TCP and over WebSocket. The sender is another process (tests/fixtures/largeSender.mjs), as another install would
+// be; the receiver (and the Node hub, when it is the one) run here. Slow and disk-hungry (about 6 GiB per case,
+// removed as it goes), so it runs only with RUN_LARGE_FILE=1 (about a minute per case).
 //
 // What "a 1 GiB transfer must not blow memory" is held to, in each process (sender and receiver):
 // - No retention: once the transfer is over and garbage is collected (array buffers are swept lazily, so GC twice
@@ -106,13 +106,14 @@ function memory() {
   };
 }
 
-// Two installs with an accepted personal inbox: the sender listens and the receiver connects to it (direct), or both
-// connect to the hub at `hubAddr`. → {a (the sender process), b (the receiver engine), inbox, dir, settle}.
-async function installs(t, hubAddr) {
+// Two installs with an accepted personal inbox: the sender listens (speaking `proto`) and the receiver connects to it
+// (direct), or both connect to the hub at `hubAddr`. → {a (the sender process), b (the receiver engine), inbox, dir,
+// settle}.
+async function installs(t, hubAddr, proto = 'tcp') {
   const dirs = [tmpDir('code-inbox-large-'), tmpDir('code-inbox-large-'), tmpDir('code-inbox-large-')];
   t.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
   const a = sender(t);
-  const A = await a.call('start', hubAddr ? { dataDir: dirs[0], listen: null, connections: [hubAddr] } : { dataDir: dirs[0], listen: { port: 0 }, connections: [] });
+  const A = await a.call('start', hubAddr ? { dataDir: dirs[0], listen: null, connections: [hubAddr] } : { dataDir: dirs[0], listen: { port: 0, proto }, connections: [] });
   const b = await netNode('bob', { dataDir: dirs[1], listen: null, connections: [hubAddr ?? A.addr] });
   t.after(() => b.close());
   await b.engine.importCard(A.card);
@@ -175,8 +176,8 @@ async function transferOnce({ a, b, inbox, dir, settle }, size, { textMidway = f
   };
 }
 
-async function transfer(t, hubAddr = null) {
-  const pair = await installs(t, hubAddr);
+async function transfer(t, hubAddr = null, proto = 'tcp') {
+  const pair = await installs(t, hubAddr, proto);
   const small = [await transferOnce(pair, SMALL), await transferOnce(pair, SMALL)];
   const big = await transferOnce(pair, FILE_MAX_BYTES, { textMidway: true });
   for (const n of [...small, big]) t.diagnostic(JSON.stringify(n));
@@ -198,15 +199,19 @@ async function transfer(t, hubAddr = null) {
 
 // Invariant: a file of FILE_MAX_BYTES streams directly between installs in bounded memory, retaining nothing, without
 // blocking the event loop or holding up other messages.
-test('a 1 GiB file direct: bounded memory, a free event loop, messages meanwhile', { skip: SKIP, timeout: 900_000 }, async (t) => {
-  await transfer(t);
-});
-
-// Invariant: the same through each hub. Unless run, one skipped test stands for both hubs (no hub is started).
-const THROUGH_HUB = 'a 1 GiB file through the hub: bounded memory, a free event loop, messages meanwhile';
-if (RUN) {
-  eachHub(THROUGH_HUB, async (t, impl) => {
-    const { addr } = await impl.start(t);
-    await transfer(t, addr);
+// Over WebSocket (a ws listener, a --proto ws hub) the same bounds hold.
+for (const proto of ['tcp', 'ws']) {
+  const over = proto === 'ws' ? ' (over ws)' : '';
+  test(`a 1 GiB file direct: bounded memory, a free event loop, messages meanwhile${over}`, { skip: SKIP, timeout: 900_000 }, async (t) => {
+    await transfer(t, null, proto);
   });
-} else test(THROUGH_HUB, { skip: SKIP }, () => {});
+
+  // Invariant: the same through each hub. Unless run, one skipped test stands for both hubs (no hub is started).
+  const THROUGH_HUB = `a 1 GiB file through the hub: bounded memory, a free event loop, messages meanwhile${over}`;
+  if (RUN) {
+    eachHub(THROUGH_HUB, async (t, impl) => {
+      const { addr } = await impl.start(t, { proto });
+      await transfer(t, addr);
+    });
+  } else test(THROUGH_HUB, { skip: SKIP }, () => {});
+}
