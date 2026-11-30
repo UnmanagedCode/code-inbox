@@ -833,9 +833,9 @@ async function hubEndpoint(t, addr, { contacts = [], limits } = {}) {
 // Invariant (the file credit keeps the hub unchanged, both hubs): files streamed through a hub to a receiver that
 // does not read stop at each transfer's credit window: no stream is closed LIMIT, no frame is dropped, and the hub holds
 // at most the windows plus framing toward the receiver. Records beside them still get through, and once the receiver
-// reads again both files arrive whole.
-eachHub('a file streamed through the hub to a corked receiver stops at the credit window and never closes the stream', async (t, impl) => {
-  const { hub, addr, accepted } = await impl.start(t);
+// reads again both files arrive whole. The same through a hub that speaks WebSocket (--proto ws).
+for (const proto of ['tcp', 'ws']) eachHub(`a file streamed through the hub to a corked receiver stops at the credit window and never closes the stream${proto === 'ws' ? ' (over ws)' : ''}`, async (t, impl) => {
+  const { hub, addr, accepted } = await impl.start(t, { proto });
   const limits = { fileChunkBytes: 16 * 1024, fileWindowBytes: 256 * 1024, fileStallMs: 60_000 };
   const ids = [await newIdentity(), await newIdentity()];
   const R = await hubEndpoint(t, addr, { contacts: ids.map((x) => x.fp), limits });

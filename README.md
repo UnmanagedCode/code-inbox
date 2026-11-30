@@ -30,7 +30,8 @@ Details of every flow: [docs/features.md](docs/features.md).
 1. Settings → Plugins → **Rescan**, then **Enable** `code-inbox`.
 2. Run `npm install` in the plugin's checkout. This also builds the UI (`prepare`).
 3. Open **Code Inbox** in cc's navigation.
-4. Set a **name** and pick a **transport**: the absolute path of a **share directory**, or **Network**: an optional listener (a host and port; loopback by default) plus any number of **connections** (`host:port` of another install's listener or of a hub: [Run the hub](#run-the-hub)). Then press **Announce**.
+4. Set a **name** and pick a **transport**: the absolute path of a **share directory**, or **Network**: an optional listener (a host, a port and a protocol, TCP or WebSocket; loopback by default) plus any number of **connections** (`host:port`, `ws://…` or `wss://…` of another install's listener or of a hub: [Run the hub](#run-the-hub)). Then press **Announce**.
+   - Behind cloudflared or Tailscale Funnel: keep the listener on loopback, choose WebSocket, and give others the tunnel's `wss://` URL ([docs/transport.md → Behind a tunnel](docs/transport.md#behind-a-tunnel)).
    - In network mode everyone you are connected to, or who shares a hub with you, appears in the **Directory** and can be invited. A **contact card** (Contacts panel → Copy) says who you are, not where: importing one makes that identity a contact.
 5. Under **Operators**, add an operator, then set the **default operator** and/or route inboxes to it with the select on each row of the Inboxes panel. If notifications should keep working after cc restarts, turn on Auto-start for `code-inbox` in cc's Settings → Plugins: the plugin does not change it.
 
@@ -78,8 +79,8 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 |---|---|
 | `make` / `make help` | Lists the Makefile targets and variables, then `hub.js --help` |
 | `make setup` | Checks Node against `engines.node`; installs nothing (a hub needs no `npm install`) |
-| `make hub [HUB_HOST=H] [HUB_PORT=P]` | Runs a hub in the foreground ([Run the hub](#run-the-hub)) |
-| `make setup-py` / `make hub-py` / `make test-py` | Python hub: create its venv; run it (same `HUB_HOST`, `HUB_PORT`); its tests ([docs/hub-py.md](docs/hub-py.md)) |
+| `make hub [HUB_HOST=H] [HUB_PORT=P] [HUB_PROTO=ws]` | Runs a hub in the foreground ([Run the hub](#run-the-hub)) |
+| `make setup-py` / `make hub-py` / `make test-py` | Python hub: create its venv; run it (same `HUB_HOST`, `HUB_PORT`, `HUB_PROTO`); its tests ([docs/hub-py.md](docs/hub-py.md)) |
 | `make install` / `make test` | `npm install` / `npm test` |
 | `npm install` | Installs dev tools and builds the UI |
 | `npm start` | Starts the backend standalone (needs `CONDUCTOR_PLUGIN_DATA_DIR`, an absolute path; `PORT` defaults to an ephemeral port) |
@@ -111,6 +112,8 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 | `READ_LIMIT_DEFAULT`, `READ_LIMIT_MAX` | `src/engine.js` | `read_messages` page size |
 | `OUTBOX_RETRY_MS` | `src/engine.js` | How often writes waiting in the outbox are re-sent |
 | `TCP_LOOKUP_MS`, `ADDRESS_MAX_CHARS` | `src/transport/addr.js` | How long a host's DNS lookup may take when network settings are checked; a connection address's length |
+| `PROTOS` | `wire/spec.json` → `addr` (exported by `src/transport/addr.js`) | What a listener or hub speaks: `tcp` (default) or `ws` |
+| `WS_PAYLOAD_MAX`, `WS_HANDSHAKE_MAX` | `wire/spec.json` → `ws` (exported by `src/transport/ws.js`) | WebSocket carriage: the largest frame payload sent or accepted; an upgrade head's size ([docs/protocol.md → WebSocket carriage](docs/protocol.md#websocket-carriage)) |
 | `HUB_DEFAULT_PORT`, `HUB_MAX_LINKS`, `HUB_MAX_HANDSHAKING`, `HUB_MAX_STREAMS`, `HUB_WRITE_BUFFER_MAX`, `HUB_CONTROL_BUFFER_MAX` | `wire/spec.json` (exported by `src/hub/hub.js`) | The hub's default port (host `127.0.0.1`); link, handshake and per-link stream caps; stream data held toward one stream end; how far a link's whole total (data and control frames) may pass its data total. The hub holds at most `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` toward one link ([docs/hub.md → Limits](docs/hub.md#limits-wirespecjson)) |
 | `HUB_FRAME_MAX`, `HUB_CHUNK_BYTES`, `HUB_DATA_ID_BYTES`, `STREAM_ID_MAX` | `wire/spec.json` (exported by `src/transport/frames.js`) | A JSON hub-link frame's size; raw tunneled bytes per binary `data` frame, and the stream id before them; the largest stream id |
 | `HELLO_VERSION`, `BINARY_FLAG` | `wire/spec.json` (exported by `src/transport/frames.js`) | The wire version every install and hub must share; the length-word bit that marks a binary frame |
@@ -121,20 +124,21 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 ```
 make hub                                      # loopback, default port
 make hub HUB_HOST=0.0.0.0 HUB_PORT=9000       # exposed
+make hub HUB_PROTO=ws                         # WebSocket, on loopback, for cloudflared or Tailscale Funnel to front
 make hub-py                                   # the Python hub, same flags (after make setup-py)
-node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- --host HOST --port PORT
+node hub.js [--host HOST] [--port PORT] [--proto tcp|ws]   # equivalent; or: npm run hub -- --host HOST --port PORT
 ```
 
-- Listens on `127.0.0.1:HUB_DEFAULT_PORT` by default. Expose it deliberately: `--host 0.0.0.0` (or an interface IP), or an SSH tunnel or reverse proxy to loopback. A non-loopback host logs a warning.
+- Listens on `127.0.0.1:HUB_DEFAULT_PORT` by default. Expose it deliberately: `--host 0.0.0.0` (or an interface IP), an SSH tunnel or reverse proxy to loopback, or `--proto ws` behind an HTTP(S) tunnel (TLS from the tunnel: [docs/hub.md → Behind a tunnel](docs/hub.md#behind-a-tunnel)). A non-loopback host logs a warning.
 - `make setup` only checks Node (`engines.node`). Stores nothing, holds no key, needs no `npm install` and no cc. SIGTERM / SIGINT stop it; a restart loses nothing.
-- Every install that uses it adds a connection to its `host:port`; an install may use several hubs. The hub tells every client who else is on it (fingerprints and names); it cannot forge a sender, but it reads every record and sees who talks to whom.
+- Every install that uses it adds a connection to its `host:port` (or its `ws://` / `wss://` address); an install may use several hubs. The hub tells every client who else is on it (fingerprints and names); it cannot forge a sender, but it reads every record and sees who talks to whom.
 - Details, limits and the threat model: [docs/hub.md](docs/hub.md).
 
 ### Known limitations
 
-- **No encryption.** Bodies are signed, not encrypted; whoever can read the share, or observe the network traffic, reads the mail. On the network an on-path party can also drop or inject frames (injected records still fail verification; drops are recovered by the outbox and pulls).
+- **No encryption.** Bodies are signed, not encrypted; whoever can read the share, or observe the network traffic, reads the mail. A `wss://` connection has TLS only as far as the tunnel in front of a WebSocket listener or hub, and the tunnel sees the plaintext. On the network an on-path party can also drop or inject frames (injected records still fail verification; drops are recovered by the outbox and pulls).
 - **Network parties are trusted.** Peers, hubs, connection targets and strangers on a hub are assumed not to abuse the network: signatures, writer binding, scoped serving and the caps hold, but no rate limits or anti-abuse defences are designed. Anyone who can reach this install (a common hub, a connection) can invite it; invites are answered by a human.
-- **The listener binds loopback by default.** Reaching another machine means saving a non-loopback listen host (an open, unencrypted port) or an SSH tunnel to loopback. A listener reveals which fingerprints sit behind its address to anyone who proves a key there.
+- **The listener binds loopback by default.** Reaching another machine means saving a non-loopback listen host (an open, unencrypted port), an SSH tunnel to loopback, or a WebSocket listener behind an HTTP(S) tunnel (cloudflared, Tailscale Funnel; their limits: [docs/transport.md → Known limitations](docs/transport.md#known-limitations)). A listener reveals which fingerprints sit behind its address to anyone who proves a key there.
 - **"Human-only" is not a security boundary.** It separates the tool surface only. Any local process, an agent's Bash included, can call the plugin's REST API or read its data dir. cc's own API carries the same trust model.
 - **A contested name shows nobody.** Two keys announcing the same unpinned name are both hidden (`NAME_CONFLICT`) until one renames. A name pinned to a key stays that key's on this install.
 - **Removal relies on the owner's view.** A removed member keeps exactly the messages on the `prev` chain below the last one the owner's install held valid when it removed them. Anything else it signed, earlier forks and messages still in transit to the owner included, becomes invalid for everyone.
@@ -163,8 +167,8 @@ node hub.js [--host HOST] [--port PORT]       # equivalent; or: npm run hub -- -
 ## Docs
 
 - [docs/features.md](docs/features.md) — the page, the tools, operators and notifications
-- [docs/protocol.md](docs/protocol.md) — records, validity rules, share layout, endpoint and hub-link wire formats and contact cards, REST routes, MCP contract, cc routes used
+- [docs/protocol.md](docs/protocol.md) — records, validity rules, share layout, endpoint and hub-link wire formats, WebSocket carriage, addresses and contact cards, REST routes, MCP contract, cc routes used
 - [docs/architecture.md](docs/architecture.md) — modules, data dir, ingest pipeline, notifier lifecycle, test patterns
-- [docs/transport.md](docs/transport.md) — the transport interface, the file share, network mode (listener, connections, duplicates, dial policy, pulls and cursors, security)
-- [docs/hub.md](docs/hub.md) — the hub and the hub mode of a connection: running it, the roster, streams, dial policy, limits, security
+- [docs/transport.md](docs/transport.md) — the transport interface, the file share, network mode (listener, connections, duplicates, dial policy, pulls and cursors, behind a tunnel, security)
+- [docs/hub.md](docs/hub.md) — the hub and the hub mode of a connection: running it (behind a tunnel too), the roster, streams, dial policy, limits, security
 - [docs/hub-py.md](docs/hub-py.md) — the Python hub: running it, packaging, modules, write path, JavaScript semantics, tests and hooks
