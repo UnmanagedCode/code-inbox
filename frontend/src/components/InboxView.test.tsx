@@ -17,7 +17,7 @@ describe('InboxView', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       if (init.method === 'POST') {
         const { body } = JSON.parse(String(init.body));
-        stored.push({ id: 'm1', seq: 1, ts: 1_700_000_000_000, body, sender: { fp: SELF, name: 'alice' } });
+        stored.push({ id: 'm1', seq: 1, ts: 1_700_000_000_000, body, sender: { fp: SELF, name: 'alice' }, file: null });
         return new Response(JSON.stringify({ id: 'm1', inbox: INBOX.id }), { status: 200 });
       }
       expect(url).toBe(`api/inboxes/${INBOX.id}/messages`);
@@ -116,7 +116,7 @@ describe('InboxView closing', () => {
 // happy-dom has no layout: the history region gets fake sizes (50px per message, a 200px viewport) and a clamped
 // scrollTop, as browsers clamp. Reloads go through `visibilitychange` (usePoll runs on it) instead of timers.
 const ROW = 50;
-const peerMsg = (n: number): Message => ({ id: `p${n}`, seq: n, ts: 1_700_000_000_000 + n * 600_000, body: `msg ${n}`, sender: { fp: PEER, name: 'bob' } });
+const peerMsg = (n: number): Message => ({ id: `p${n}`, seq: n, ts: 1_700_000_000_000 + n * 600_000, body: `msg ${n}`, sender: { fp: PEER, name: 'bob' }, file: null });
 const atLatest = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
 
 function scrollServer(initial: Message[]) {
@@ -124,7 +124,7 @@ function scrollServer(initial: Message[]) {
   vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
     if (init.method === 'POST') {
       const { body } = JSON.parse(String(init.body));
-      box.messages = [...box.messages, { id: `own${box.messages.length}`, seq: box.messages.length + 1, ts: 1_700_100_000_000, body, sender: { fp: SELF, name: 'alice' } }];
+      box.messages = [...box.messages, { id: `own${box.messages.length}`, seq: box.messages.length + 1, ts: 1_700_100_000_000, body, sender: { fp: SELF, name: 'alice' }, file: null }];
       return new Response(JSON.stringify({ id: 'x' }), { status: 200 });
     }
     return new Response(JSON.stringify({ inbox: INBOX.id, messages: box.messages }), { status: 200 });
@@ -248,7 +248,7 @@ describe('InboxView scrolling', () => {
     const gate = new Promise<void>((r) => { release = r; });
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
       if (init.method === 'POST') {
-        box.messages = [...box.messages, { id: 'own', seq: 11, ts: 1_700_100_000_000, body: 'mine', sender: { fp: SELF, name: 'alice' } }];
+        box.messages = [...box.messages, { id: 'own', seq: 11, ts: 1_700_100_000_000, body: 'mine', sender: { fp: SELF, name: 'alice' }, file: null }];
         await gate;
         return new Response(JSON.stringify({ id: 'own' }), { status: 200 });
       }

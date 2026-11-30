@@ -17,7 +17,9 @@ const BANNED = [
   { name: 'document.write', re: /document\s*\.\s*write(ln)?\s*\(/, sample: 'document.write(x)' },
   { name: 'eval / new Function', re: /\beval\s*\(|new\s+Function\s*\(/, sample: 'new Function("x")' },
   { name: 'srcDoc', re: /\bsrcDoc\b/, sample: '<iframe srcDoc={x} />' },
-  { name: 'built href/src/style attribute', re: /\b(href|src|style)=\{/, sample: '<a href={x} />' },
+  // One built href is allowed: `href={fileUrl(...)}`, a file's download link. fileUrl (api.ts) joins the relative
+  // route with the inbox and message ids, each percent-encoded, so no peer-chosen text reaches the URL.
+  { name: 'built href/src/style attribute', re: /\b(href|src|style)=\{(?!fileUrl\()/, sample: '<a href={x} />' },
   { name: 'setAttribute href/src/style', re: /setAttribute\(\s*['"](href|src|style|srcdoc)['"]/i, sample: 'el.setAttribute("href", x)' },
   { name: 'javascript: URL', re: /javascript:/i, sample: 'const u = "javascript:alert(1)"' },
   { name: 'location.hash', re: /location\.hash|\.hash\s*=/, sample: 'location.hash = "x"' },
@@ -27,6 +29,8 @@ const ROOT_RELATIVE = /(['"`])\/[A-Za-z_]/;
 
 test('the scan patterns match their own samples', () => {
   for (const b of BANNED) assert.match(b.sample, b.re, b.name);
+  assert.doesNotMatch('<a href={fileUrl(inbox, msg)} />', BANNED.find((b) => b.name === 'built href/src/style attribute').re);
+  assert.match('<a href={file.name} />', BANNED.find((b) => b.name === 'built href/src/style attribute').re);
   assert.match("fetch('/api/x')", ROOT_RELATIVE);
   assert.doesNotMatch("fetch('api/x')", ROOT_RELATIVE);
 });

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { FakeXhr } from '../test/fakeXhr';
 import { ComposeBox } from './ComposeBox';
 
 const INBOX = 'a'.repeat(32);
@@ -21,7 +22,7 @@ const type = (text: string) => fireEvent.change(screen.getByRole('textbox', { na
 const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 const box = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); FakeXhr.all = []; });
 
 describe('ComposeBox', () => {
   // Invariant: the box posts {body} as JSON to the inbox's relative messages URL, then clears and reports the send.
@@ -175,5 +176,80 @@ describe('ComposeBox', () => {
     sending.unmount();
     render(<ComposeBox inboxId={A} onSent={() => {}} />);
     expect(box().value).toBe('');
+  });
+
+  // ---- attaching a file ----
+
+  // Its own inbox: drafts are kept per inbox for the page's life, and earlier tests leave some.
+  const FILES = 'f'.repeat(32);
+
+  const attach = (name = 'report.pdf', content = 'pdf bytes') => {
+    const file = new File([content], name);
+    fireEvent.change(screen.getByLabelText('File to attach'), { target: { files: [file] } });
+    return file;
+  };
+
+  // Invariant: Attach opens the file picker; the chosen file uploads through uploadFile (its bytes, its name), with a
+  // labelled progressbar that follows the upload; once it lands the parent reloads and the row goes.
+  it('uploads an attached file with a progressbar, then reports the send', async () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+    const onSent = vi.fn();
+    render(<ComposeBox inboxId={FILES} onSent={onSent} />);
+    const picker = screen.getByLabelText('File to attach') as HTMLInputElement;
+    const opened = vi.spyOn(picker, 'click');
+    fireEvent.click(screen.getByRole('button', { name: 'Attach file' }));
+    expect(opened).toHaveBeenCalledTimes(1);
+    const file = attach();
+    await waitFor(() => expect(FakeXhr.last).not.toBeNull());
+    const x = FakeXhr.last!;
+    expect([x.url, x.sent]).toEqual([`api/inboxes/${FILES}/files?name=report.pdf`, file]);
+    const bar = await screen.findByRole('progressbar', { name: 'Uploading report.pdf' });
+    act(() => x.progress(4, 9));
+    expect(bar.getAttribute('value')).toBe('4');
+    expect(bar.getAttribute('max')).toBe('9');
+    act(() => x.answer(200, { id: 'm1', inbox: FILES, file: { name: 'report.pdf', size: 9, sha256: 'c'.repeat(64) } }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  // Invariant: text typed before attaching goes first, as its own message; the file follows.
+  it('sends typed text first as its own message, then the file', async () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+    const calls = stubFetch(() => ({ status: 200, body: { id: 't1', inbox: FILES } }));
+    render(<ComposeBox inboxId={FILES} onSent={() => {}} />);
+    type('see the attached');
+    attach();
+    await waitFor(() => expect(FakeXhr.last).not.toBeNull());
+    expect(calls.map((c) => [c.url, JSON.parse(String(c.init.body))])).toEqual([[`api/inboxes/${FILES}/messages`, { body: 'see the attached' }]]);
+    expect(box().value).toBe('');
+  });
+
+  // Invariant: Cancel aborts the upload: the request is cancelled, the row goes, and a cancel is no error.
+  it('Cancel aborts the upload without an error', async () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+    const onSent = vi.fn();
+    render(<ComposeBox inboxId={FILES} onSent={onSent} />);
+    attach();
+    await screen.findByRole('progressbar', { name: 'Uploading report.pdf' });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
+    await waitFor(() => expect(screen.queryByRole('progressbar')).toBeNull());
+    expect(FakeXhr.last!.aborted).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
+  // Invariant: a refused upload names its code, and one cut off by cc's request timeout says so.
+  it('a refused or timed-out upload shows its code', async () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+    render(<ComposeBox inboxId={FILES} onSent={() => {}} />);
+    attach();
+    await screen.findByRole('progressbar');
+    act(() => FakeXhr.last!.answer(413, { error: 'too big', code: 'FILE_TOO_LARGE' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('FILE_TOO_LARGE');
+    attach();
+    await waitFor(() => expect(FakeXhr.all).toHaveLength(2));
+    act(() => FakeXhr.last!.answer(408, undefined));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('UPLOAD_TIMEOUT'));
   });
 });

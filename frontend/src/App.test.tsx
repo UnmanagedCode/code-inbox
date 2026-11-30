@@ -37,7 +37,7 @@ describe('App', () => {
     const peer = 'c'.repeat(64);
     const inbox = (id: string, name: string) => ({ id, kind: 'personal', name, owner: null, members: [{ fp: 'aaaaaaaa', name: 'Ann' }, { fp: peer, name }], unread: 0 });
     const state = { ...STATE, inboxes: [inbox(A, 'amy'), inbox(B, 'ben')] } as unknown as State;
-    const msg = (id: string, body: string) => ({ id, seq: 1, ts: 1_700_000_000_000, body, sender: { fp: peer, name: 'x' } });
+    const msg = (id: string, body: string) => ({ id, seq: 1, ts: 1_700_000_000_000, body, sender: { fp: peer, name: 'x' }, file: null });
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url === 'api/state') return json(state);
       return json({ inbox: '', messages: url.includes(A) ? [msg('m1', 'only in A')] : [msg('m2', 'only in B')] });

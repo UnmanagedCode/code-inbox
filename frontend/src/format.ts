@@ -18,3 +18,14 @@ export function stamp(ts: number, now: number): string {
   if (sameDay(d, yesterday)) return `Yesterday ${time}`;
   return d.toLocaleString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() === n.getFullYear() ? {} : { year: 'numeric' }), ...HOUR_MIN });
 }
+
+const UNITS = ['KiB', 'MiB', 'GiB'];
+
+// A byte count in binary units: whole bytes below a KiB, one decimal above.
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u < UNITS.length - 1) { v /= 1024; u += 1; }
+  return `${v.toFixed(1)} ${UNITS[u]}`;
+}

@@ -94,7 +94,7 @@ export function InboxView({ inbox, state, refresh, back }: { inbox: Inbox; state
       </header>
       <div className="messages-wrap">
         <div ref={ref} className="messages-scroll" role="region" aria-label="Message history" tabIndex={0} data-away={away || undefined} onScroll={onScroll}>
-          {messages === null ? <p className="muted">Loading messages…</p> : <MessageList messages={messages} selfFp={state.identity.fp} />}
+          {messages === null ? <p className="muted">Loading messages…</p> : <MessageList messages={messages} selfFp={state.identity.fp} inboxId={inbox.id} onChange={load} />}
         </div>
         {away && room && <button type="button" data-variant="primary" className="jump" onClick={toLatest}>{fresh ? 'New messages ↓' : 'Jump to latest ↓'}</button>}
       </div>

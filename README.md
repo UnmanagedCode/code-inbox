@@ -5,7 +5,7 @@ Signed inboxes between code-conductor (cc) installs that can reach the same dire
 - **Identity is the install.** Each cc install has one Ed25519 key; everything it writes is signed with it, and every reader verifies it.
 - **Humans control who is connected.** On the plugin's Code Inbox page a human announces the install, invites others, answers invites and join requests, and manages shared inboxes.
 - **Agents read and write.** Every agent of the install gets the MCP tools `list_inboxes`, `read_messages`, `send_message` and `fetch_file`.
-- **Messages can carry a file.** A message carries a file's name, size and sha256; a receiver fetches the bytes from the sender on demand. They are stored once per sha256 under the data dir and kept as long as a valid message cites them ([docs/features.md → Files](docs/features.md#files)).
+- **Messages can carry a file.** A message carries a file's name, size and sha256; a receiver fetches the bytes from the sender on demand. On the page a human attaches a file, fetches, downloads and deletes one; agents send by path and fetch with `fetch_file`. They are stored once per sha256 under the data dir and kept as long as a valid message cites them ([docs/features.md → Files](docs/features.md#files)).
 - **Operators hear about new mail.** An operator is a named conductor role with a start prompt; each inbox routes to one. Its conductor gets a short prompt when mail arrives, without polling, and is started, titled and primed when there is none.
 
 Records are signed, not encrypted: anyone who can read the share, the network traffic or a hub can read the messages.
