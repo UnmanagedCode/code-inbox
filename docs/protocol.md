@@ -348,7 +348,7 @@ Owned by `src/transport/frames.js` (`parseHubFrame`, `parseHubData`, `encodeHubD
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `hello` | `v:2, nonce, kind` | Both sides at once: the hub's says `hub`, the client's `endpoint` ([Hello](#hello)) |
+| `hello` | `v` (`HELLO_VERSION`, `wire/spec.json` → `frames`), `nonce`, `kind` | Both sides at once: the hub's says `hub`, the client's `endpoint` ([Hello](#hello)) |
 | `register` | `ids:[{key, sig}]` (1..`TCP_MAX_IDENTITIES`) | Client → hub: proves every identity it serves |
 | `ok` | — | Hub → client: registered, ready |
 | `open` | `s` (odd), `to` (fp) | Client → hub: open stream `s` to the link that registered `to` |
