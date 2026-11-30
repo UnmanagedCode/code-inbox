@@ -10,7 +10,8 @@ import { BinaryFrame, FrameError, HUB_PHASES, createDecoder, encodeFrame, encode
 import * as frames from '../src/transport/frames.js';
 import { proofBytes, verifyProofs } from '../src/transport/handshake.js';
 import { PROOF_DOMAIN } from '../src/transport/handshake.js';
-import { HOSTNAME_RE, isHost } from '../src/transport/addr.js';
+import { HOSTNAME_RE, PROTOS, formatAddress, isHost, parseAddress } from '../src/transport/addr.js';
+import * as ws from '../src/transport/ws.js';
 import { HUB_DEFAULT_PORT, isLoopbackHost, validateHubListen } from '../src/hub/hub.js';
 import * as hub from '../src/hub/hub.js';
 import * as tcpSession from '../src/transport/tcpSession.js';
@@ -43,6 +44,8 @@ test('every shared constant is the spec\'s value, as its module exports it', () 
   for (const [mod, section, names] of groups) for (const n of names) assert.deepEqual(mod[n], section[n], n);
   for (const name of ['NAME_RE', 'FP_RE', 'ID_RE', 'FILE_NAME_RE', 'SHA256_RE']) assert.equal(records[name].source, WIRE.records[name], name);
   assert.equal(HOSTNAME_RE.source, WIRE.addr.HOSTNAME_RE);
+  assert.deepEqual(PROTOS, WIRE.addr.PROTOS);
+  for (const n of ['WS_GUID', 'WS_PAYLOAD_MAX', 'WS_HANDSHAKE_MAX']) assert.equal(ws[n], WIRE.ws[n], n);
   assert.equal(PROOF_DOMAIN.toString('utf8'), WIRE.proof.DOMAIN);
   assert.deepEqual(HUB_PHASES, WIRE.hubLink.phases);
   assert.deepEqual(RECORD_TYPES, Object.keys(WIRE.records.types), 'record types keep the spec\'s order');
@@ -181,9 +184,97 @@ test('the address vectors', () => {
   for (const c of v.isHost) assert.equal(isHost(c.host), c.ok, `isHost ${JSON.stringify(c.host)}`);
   for (const c of v.isLoopbackHost) assert.equal(isLoopbackHost(c.host), c.ok, `isLoopbackHost ${JSON.stringify(c.host)}`);
   for (const c of v.validateHubListen) {
-    const run = () => validateHubListen({ host: c.host, port: c.port });
-    if (c.ok) assert.deepEqual(run(), { host: c.host, port: c.port }, JSON.stringify(c));
+    const run = () => validateHubListen({ host: c.host, port: c.port, proto: c.proto });
+    if (c.ok) assert.deepEqual(run(), { host: c.host, port: c.port, proto: c.proto }, JSON.stringify(c));
     else assert.throws(run, (err) => err.code === 'HUB_INVALID', JSON.stringify(c));
+  }
+});
+
+// Invariant (dial side, the Node endpoint only): a connection address is host:port, ws:// or wss://, parsed into its
+// parts or refused, and every accepted address has one normalized spelling, so one target is never listed twice.
+test('the parseAddress vectors', () => {
+  for (const c of vector('addr').parseAddress) {
+    const a = parseAddress(c.input);
+    if (!c.ok) { assert.equal(a, null, JSON.stringify(c.input)); continue; }
+    assert.deepEqual({ address: formatAddress(a), ...a }, { address: c.address, proto: c.proto, tls: c.tls, host: c.host, port: c.port, path: c.path }, JSON.stringify(c.input));
+    assert.deepEqual(parseAddress(c.address), { ...a, host: parseAddress(c.address).host }, `${c.address} parses back`);
+  }
+});
+
+// ---- WebSocket carriage ----
+
+// A ws vector's bytes: hex, or {fill: hex pattern, len} repeated to len bytes; a list is concatenated. Always fresh
+// (the decoder unmasks in place).
+const wsBytes = (p) => (Array.isArray(p) ? Buffer.concat(p.map(wsBytes)) : typeof p === 'string' ? hex(p) : Buffer.alloc(p.len, hex(p.fill)));
+const wsOut = (o) => (o.op === 'data' || o.op === 'ping' ? { op: o.op, hex: o.fill ? wsBytes(o).toString('hex') : o.hex } : o);
+
+// Invariant: Sec-WebSocket-Accept is base64(sha1(key + WS_GUID)) (RFC 6455's sample included).
+test('the ws accept vectors', () => {
+  for (const c of vector('ws').accept) assert.equal(ws.wsAccept(c.key), c.accept, c.key);
+});
+
+// Invariant (server side): an upgrade request is accepted (any path) or refused with the vectors' status; bytes that
+// cannot start a GET are refused at once, a head past WS_HANDSHAKE_MAX is refused, and an incomplete head waits.
+test('the ws request vectors', () => {
+  for (const c of vector('ws').request) {
+    const raw = c.hex !== undefined ? hex(c.hex) : Buffer.from(c.head, 'latin1');
+    const r = ws.parseUpgradeRequest(raw);
+    assert.deepEqual(r.ok ? { ok: true, path: r.path } : r, c.ok ? { ok: true, path: c.path } : { ok: false, status: c.status }, c.name);
+    if (c.ok) {
+      assert.equal(ws.parseUpgradeRequest(raw.subarray(0, raw.length - 1)), null, `${c.name}: incomplete waits`);
+      assert.equal(r.rest.length, 0, c.name);
+    }
+  }
+});
+
+// Invariant (client side, Node only): a 101 with the right accept and no extension or subprotocol is accepted;
+// anything else fails, a non-HTTP answer (a raw listener's hello) as soon as its first bytes arrive.
+test('the ws response vectors', () => {
+  for (const c of vector('ws').response) {
+    const raw = c.hex !== undefined ? hex(c.hex) : Buffer.from(c.head, 'latin1');
+    assert.equal(ws.checkUpgradeResponse(raw, c.key).ok, c.ok, c.name);
+  }
+});
+
+// Invariant: the decoder yields the vectors' payloads and control frames however the input is split, refuses an
+// oversized frame from its header (WS_LIMIT) and every protocol break (WS_PROTOCOL) with the close code it answers,
+// after yielding what came before.
+test('the ws decode vectors', () => {
+  for (const c of vector('ws').decode) {
+    const whole = wsBytes(c.input).length;
+    for (const at of [null, ...(c.splits ?? [])]) {
+      const d = ws.createWsDecoder({ role: c.role });
+      const input = wsBytes(c.input);
+      const chunks = at === null ? [input] : [input.subarray(0, at), input.subarray(at)];
+      const got = [];
+      let error = null;
+      try {
+        for (const chunk of chunks) {
+          d.push(chunk);
+          for (let f = d.next(); f !== null; f = d.next()) got.push(f.b ? { op: f.op, hex: f.b.toString('hex') } : f);
+        }
+      } catch (err) {
+        assert.ok(err instanceof ws.WsError, `${c.name}: ${err}`);
+        error = { code: err.code, closeCode: err.closeCode };
+      }
+      const label = `${c.name} (split ${at ?? 'none'} of ${whole})`;
+      assert.deepEqual(got, c.out.map(wsOut), label);
+      assert.deepEqual(error, c.error ? { code: c.error, closeCode: c.closeCode } : null, label);
+    }
+  }
+});
+
+// Invariant: a write becomes binary FIN frames of at most WS_PAYLOAD_MAX; a server's are unmasked, a client's masked
+// with one key per frame; a close frame carries its code.
+test('the ws encode vectors', () => {
+  for (const c of vector('ws').encode) {
+    const keys = (c.maskKeys ?? []).map(hex);
+    const frames = ws.encodeWsWrite(wsBytes(c.payload), c.role === 'client' ? () => keys.shift() : null);
+    assert.deepEqual(frames.map((f) => f.toString('hex')), c.frames.map((f) => wsBytes(f).toString('hex')), c.name);
+  }
+  for (const c of vector('ws').close) {
+    const payload = Buffer.from([c.code >> 8, c.code & 255]);
+    assert.equal(ws.encodeWsFrame(ws.OP.close, payload, c.maskKey ? hex(c.maskKey) : null).toString('hex'), c.hex, c.name);
   }
 });
 

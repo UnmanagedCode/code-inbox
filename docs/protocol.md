@@ -353,6 +353,26 @@ Owned by `src/transport/frames.js` (`parseHubFrame`, `parseHubData`, `encodeHubD
 - Inside a stream run the endpoint handshake (targeted: the dialer names the fp it opened the stream to) and session frames exactly as over a TCP socket ([Handshake](#handshake), [Session frames](#session-frames-after-ready)), with their own phase limits and deadlines.
 - Deadlines and keepalive on the link: `TCP_HANDSHAKE_MS` for the registration, `TCP_FRAME_MS` for a partial frame, `TCP_IDLE_MS` of silence, `TCP_PING_MS` pings. Hub-side caps: [hub.md → Limits](hub.md#limits-wirespecjson).
 
+## WebSocket carriage
+
+Owned by `src/transport/ws.js` (Node: both ends) and `hub-py/code_inbox_hub/ws.py` (the Python hub: server end); constants in `wire/spec.json` → `ws`; vectors in `wire/vectors/ws.json` (hubs run the server-side rows). A listener or hub whose `proto` is `ws`, and a connection to a `ws://` or `wss://` address, carry the **unchanged** endpoint or hub-link byte stream ([Framing](#framing)) inside RFC 6455 binary messages. Everything above it (hello, handshake, frames, streams, the file channel) is the same; a tunnel that fronts HTTP(S) (cloudflared, Tailscale Funnel) can carry it.
+
+- **Upgrade request** (client): `GET <path> HTTP/1.1`, `Host` (the port only when not the scheme's default), `Upgrade: websocket`, `Connection: Upgrade`, a random 16-byte `Sec-WebSocket-Key`, `Sec-WebSocket-Version: 13`; no `Origin`, subprotocol or extension.
+- **Server answer:** `101 Switching Protocols` with `Sec-WebSocket-Accept` = base64(sha1(key + `WS_GUID`)). **Any path** is accepted (a tunnel may strip or add one); an offered extension or subprotocol is ignored, never answered.
+  - **400** (`Connection: close`): not an HTTP/1.1 `GET` of an origin-form target (bytes that cannot start `GET ` are refused at once, so a raw TCP dialer's hello is answered immediately), a malformed header line, no blank line within `WS_HANDSHAKE_MAX` bytes, a missing, repeated or malformed `Sec-WebSocket-Key` (base64 of 16 bytes).
+  - **426** with `Sec-WebSocket-Version: 13`: a `GET` without `Upgrade: websocket` and `Connection: upgrade` (a plain HTTP request), or a version other than `13`.
+- **Client check:** the answer must be HTTP (refused from its first bytes otherwise: a raw TCP listener's hello), status `101`, upgrade to websocket, carry the right accept, and name no extension or subprotocol. Anything else (a tunnel's `502` while the origin is down included) is `WS_UPGRADE`, naming the status line or the reason.
+- **Writes before the upgrade completes** (the acceptor's immediate `hello`, the greeting's) are queued in order and sent right after it. The upgrade has no deadline of its own: the caller's handshake deadline (`TCP_HANDSHAKE_MS`) covers TLS, the upgrade and the hello.
+- **Data:** each write becomes binary FIN frames of at most `WS_PAYLOAD_MAX` payload bytes, so every frame is its own message; **message boundaries carry no meaning** (the length-prefixed framing inside re-frames). A client masks every frame with a fresh 4-byte key; a server never masks. A receiver takes binary and continuation frames (a fragmented message is accepted) and emits each payload as it arrives.
+- **Control frames:** a ping is answered with a pong carrying its payload; a pong is ignored; a close is echoed (code 1000 when it carried none), then the TCP connection ends. A deliberate close sends close 1000 first. Keepalive is the inner `ping` every `TCP_PING_MS`; the carriage sends no pings of its own.
+- **Refusals** (close frame, then the connection is destroyed): `WS_LIMIT` (close 1009): a payload over `WS_PAYLOAD_MAX`, judged from the header before any payload is buffered (a 64-bit length with its top bit set included). `WS_PROTOCOL`: a text frame (close 1003), reserved bits set, an unknown opcode, an unmasked frame to a server or a masked one to a client, a fragmented control frame or one over 125 bytes, a close of one byte, a continuation with no message open, a new data frame inside a fragmented message (close 1002).
+
+| Constant (`wire/spec.json` → `ws`) | Value's role |
+|---|---|
+| `WS_GUID` | RFC 6455's accept GUID |
+| `WS_PAYLOAD_MAX` | the largest frame payload either side sends or accepts |
+| `WS_HANDSHAKE_MAX` | bytes of an upgrade head (request or response), its blank line included |
+
 ## REST routes
 
 All under the backend root; the page calls them relative (`api/...`). Every HTTP answer carries the CSP (`CSP`, `src/http.js`), `nosniff`, `no-referrer` and `no-store`; the bare 400 for a request Node cannot parse (`clientError`) carries only the CSP and `nosniff`. A malformed percent-escape in a path segment is 400 `BAD_REQUEST`.

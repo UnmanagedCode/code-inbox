@@ -21,7 +21,7 @@ function config(argv) {
   if (values.help) { console.log(USAGE); process.exit(0); }
   const port = values.port === undefined ? HUB_DEFAULT_PORT : /^\d{1,5}$/.test(values.port) ? Number(values.port) : NaN;
   try {
-    return validateHubListen({ host: values.host ?? '127.0.0.1', port });
+    return validateHubListen({ host: values.host ?? '127.0.0.1', port, proto: 'tcp' });
   } catch (err) {
     console.error(`${err.message}\n${USAGE}`);
     return null;

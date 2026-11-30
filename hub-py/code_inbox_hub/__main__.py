@@ -63,7 +63,7 @@ def config(argv):
             sys.exit(0)
         port = values.get('port')
         port = HUB_DEFAULT_PORT if port is None else (int(port) if len(port) <= 5 and port.isascii() and port.isdigit() else float('nan'))
-        return validate_hub_listen(values.get('host', '127.0.0.1'), port)
+        return validate_hub_listen(values.get('host', '127.0.0.1'), port, 'tcp')
     except (UsageError, HubInvalid) as err:
         print(f'{err}\n{USAGE}', file=sys.stderr)
         return None
@@ -96,7 +96,7 @@ def run():
         sys.exit(2)
     # An explicit selector loop: the hub drives sockets through add_reader / add_writer.
     with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-        code = runner.run(main(*cfg))
+        code = runner.run(main(*cfg[:2]))
     sys.exit(code)
 
 
