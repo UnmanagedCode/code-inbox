@@ -210,3 +210,166 @@ class WsDecoder:
         if length == 1:
             raise _protocol('a close frame of one byte')
         return ('close', int.from_bytes(payload[:2], 'big') if length >= 2 else NO_CODE)
+
+
+# ---- the socket ----
+
+class WsUpgradeError(Exception):
+    code = 'WS_UPGRADE'
+
+
+class WsLinkSocket:
+    """The hub end of a WebSocket link on a netio.LinkSocket `link`, with the surface hubconn.py uses: `on(event, fn)`
+    (`data`, `error`, `close`), `write(buf, callback)`, `writable_length`, `destroyed`, `destroy()`, `destroy_soon()`.
+
+    - Every write goes through `link.write`: one call per frame, the write's callback on its last frame, so the
+      link's own per-write accounting and deferred callbacks hold (docs/hub-py.md → Write path).
+    - Writes before the upgrade completes (the hub's hello) are queued in order, counted in `writable_length`, and
+      sent right after the 101.
+    - Teardown is synchronous: `destroy()` destroys the link at once.
+    - It reads from construction (it answers the upgrade) and never pauses."""
+
+    def __init__(self, loop, link):
+        self._loop = loop
+        self._link = link
+        self._state = 'opening'  # 'open', 'closing'
+        self._queue = []  # writes before the upgrade: (buf, callback)
+        self._queued = 0
+        self._head = bytearray()
+        self._decoder = WsDecoder()
+        self._close_sent = False
+        self._refusing = False
+        self._handlers = {'data': [], 'error': [], 'close': []}
+        link.on('data', self._on_raw)
+        link.on('error', lambda err: self._emit('error', err))
+        link.on('close', self._on_close)
+
+    def on(self, event, fn):
+        self._handlers[event].append(fn)
+
+    def _emit(self, event, *args):
+        for fn in list(self._handlers[event]):
+            fn(*args)
+
+    @property
+    def destroyed(self):
+        return self._state == 'closing' or self._link.destroyed
+
+    @property
+    def writable_length(self):
+        return self._link.writable_length + self._queued
+
+    # ---- writing ----
+
+    def write(self, buf, callback=None):
+        if self.destroyed:
+            if callback:
+                self._loop.call_soon(callback, ConnectionAbortedError('the WebSocket is closed'))
+            return False
+        if self._state == 'opening':
+            self._queue.append((buf, callback))
+            self._queued += len(buf)
+            return True
+        self._frames(buf, callback)
+        return True
+
+    def _frames(self, buf, callback):
+        view = memoryview(buf)
+        n = len(view)
+        if not n:
+            if callback:
+                self._loop.call_soon(callback, None)
+            return
+        for i in range(0, n, WS_PAYLOAD_MAX):
+            part = view[i:i + WS_PAYLOAD_MAX]
+            self._link.write(ws_header(OP_BINARY, len(part)) + part, callback if i + WS_PAYLOAD_MAX >= n else None)
+
+    def _send_close(self, code):
+        if not self._close_sent and not self._link.destroyed:
+            self._close_sent = True
+            self._link.write(close_frame(code))
+
+    def _fail_queue(self):
+        queue, self._queue, self._queued = self._queue, [], 0
+        for _, callback in queue:
+            if callback:
+                self._loop.call_soon(callback, ConnectionAbortedError('the WebSocket closed before it opened'))
+
+    # ---- reading ----
+
+    def _on_raw(self, data):
+        if self.destroyed:
+            return
+        if self._state != 'opening':
+            self._decode(data)
+            return
+        self._head += data
+        r = parse_upgrade_request(bytes(self._head))
+        if r is None:
+            return
+        if r[0] == 'refuse':
+            # The refusal is flushed, then the link ends: destroy() no longer aborts it.
+            self._refusing = True
+            self._state = 'closing'
+            self._fail_queue()
+            self._link.write(refusal(r[1]))
+            self._link.destroy_soon()
+            self._emit('error', WsUpgradeError(f'the WebSocket upgrade was refused {r[1]}'))
+            return
+        _, key, _, rest = r
+        self._link.write(upgrade_response(key))
+        self._state = 'open'
+        self._head = None
+        queue, self._queue, self._queued = self._queue, [], 0
+        for buf, callback in queue:
+            self._frames(buf, callback)
+        if rest:
+            self._decode(rest)
+
+    def _decode(self, data):
+        self._decoder.push(data)
+        try:
+            while not self.destroyed:
+                f = self._decoder.next()
+                if f is None:
+                    return
+                if f[0] == 'data':
+                    if f[1]:
+                        self._emit('data', f[1])
+                elif f[0] == 'ping':
+                    if not self._close_sent:
+                        self._link.write(encode_ws_frame(OP_PONG, f[1]))
+                elif f[0] == 'close':
+                    self._send_close(CLOSE_NORMAL if f[1] == NO_CODE else f[1])
+                    self._state = 'closing'
+                    self._link.destroy_soon()
+        except WsError as err:
+            self._send_close(err.close_code)
+            self._state = 'closing'
+            self._link.destroy()
+            self._emit('error', err)
+
+    def _on_close(self):
+        self._state = 'closing'
+        self._fail_queue()
+        self._emit('close')
+
+    # ---- closing ----
+
+    def destroy(self):
+        if self._refusing:
+            return
+        self._state = 'closing'
+        self._fail_queue()
+        self._link.destroy()
+
+    def destroy_soon(self):
+        """A close frame (1000), then the link flushes and ends. Before the upgrade, destroy()."""
+        if self.destroyed:
+            return
+        if self._state == 'opening':
+            self.destroy()
+            return
+        self._send_close(CLOSE_NORMAL)
+        self._state = 'closing'
+        self._link.destroy_soon()

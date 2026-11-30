@@ -295,7 +295,7 @@ async function runCli(argv) {
 
 // Invariant: the command line accepts exactly the vectors' flags (strict, no abbreviations, the last repeat wins),
 // refuses everything else with exit 2 and usage on stderr, prints help only on stdout with exit 0, and listens (one
-// line, nothing on stderr) for every accepted combination.
+// line in the vector's proto form, nothing on stderr) for every accepted combination.
 test('the CLI reproduces the cli vectors', { timeout: 60_000 }, async () => {
   const results = await Promise.all(vector('cli').cli.map(async (c) => [c, await runCli(c.argv)]));
   for (const [c, r] of results) {
@@ -312,7 +312,7 @@ test('the CLI reproduces the cli vectors', { timeout: 60_000 }, async () => {
       // The stop signal can land before the process installs its handler: the exit status of a stopped listener is
       // not judged here (tests/hubCli.test.mjs pins SIGTERM → exit 0), only that it listened and wrote nothing else.
       assert.ok(r.code === 0 || r.signal === 'SIGTERM', `${label}: exit ${r.code} ${r.signal}: ${r.err}`);
-      assert.match(r.out, /^code-inbox hub listening on \S+:\d+\n$/, label);
+      assert.match(r.out, c.proto === 'ws' ? /^code-inbox hub listening on ws:\/\/\S+:\d+\/\n$/ : /^code-inbox hub listening on (?!ws:)\S+:\d+\n$/, label);
       assert.equal(r.err, '', label);
     }
   }

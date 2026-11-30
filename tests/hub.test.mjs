@@ -797,7 +797,8 @@ eachHub('a hub restart: clients reconnect, re-register and deliver what waited',
   assert.equal((await second.hub.stats()).links, 2);
 });
 
-// Invariant: the hub is standalone: nothing it imports reaches the plugin host's modules.
+// Invariant: the hub is standalone: nothing it imports reaches the plugin host's modules (it may import pure transport
+// modules, the WebSocket carriage among them).
 test('the hub imports nothing of the plugin host', () => {
   const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const seen = new Set();
@@ -810,6 +811,7 @@ test('the hub imports nothing of the plugin host', () => {
   walk(path.join(root, 'hub.js'));
   const reached = [...seen].map((f) => path.relative(root, f));
   assert.ok(reached.includes(path.join('src', 'hub', 'hub.js')));
+  assert.ok(reached.includes(path.join('src', 'transport', 'ws.js')));
   const host = ['server.js', ...['engine', 'store', 'state', 'routes', 'http', 'mcp', 'notifier', 'cc', 'config'].map((m) => path.join('src', `${m}.js`))];
   assert.deepEqual(reached.filter((f) => host.includes(f)), []);
 });

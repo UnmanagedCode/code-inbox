@@ -12,18 +12,30 @@ Wire format: [protocol.md → Hub link wire format](protocol.md#hub-link-wire-fo
 
 | | |
 |---|---|
-| Command | `node hub.js [--host HOST] [--port PORT]`, or `npm run hub -- …`, from a checkout. No `npm install` needed: no runtime dependencies. A Python implementation with the same behaviour and flags: `make hub-py` ([hub-py.md](hub-py.md)); both read `wire/spec.json` |
+| Command | `node hub.js [--host HOST] [--port PORT] [--proto PROTO]`, or `npm run hub -- …`, from a checkout. No `npm install` needed: no runtime dependencies. A Python implementation with the same behaviour and flags: `make hub-py` ([hub-py.md](hub-py.md)); both read `wire/spec.json` |
 | Makefile | `make hub` runs `make setup` (Node check against `engines.node` in `package.json`; installs nothing) and then `exec node hub.js` with the flags below. `make help` lists targets. `make install` / `make test` are `npm install` / `npm test`, not needed for a hub. `make -C <checkout> hub` works from anywhere |
-| `HUB_HOST`, `HUB_PORT` | Set on the make command line or in the environment; they become `--host` / `--port`. Empty (the default) leaves the flag out, so `hub.js`'s defaults apply and the hub stays on loopback unless `HUB_HOST` is set. Plain `HOST` / `PORT` are not read (`PORT` is the backend's variable). A refused value exits 2 through make, with `hub.js`'s usage. Stop with Ctrl-C or SIGTERM to the process group |
+| `HUB_HOST`, `HUB_PORT`, `HUB_PROTO` | Set on the make command line or in the environment; they become `--host` / `--port` / `--proto`. Empty (the default) leaves the flag out, so `hub.js`'s defaults apply and the hub stays on loopback unless `HUB_HOST` is set. Plain `HOST` / `PORT` are not read (`PORT` is the backend's variable). A refused value exits 2 through make, with `hub.js`'s usage. Stop with Ctrl-C or SIGTERM to the process group |
 | `--host` | Default `127.0.0.1`. Any IP literal or hostname; a wildcard (`0.0.0.0`, `::`) or an interface IP exposes the hub |
 | `--port` | Default `HUB_DEFAULT_PORT` (`src/hub/hub.js`); `0` = ephemeral |
-| Output | `code-inbox hub listening on <host>:<port>`; on a non-loopback host, a second line on stderr warning that the port is open and records and metadata travel unencrypted |
-| Refusals | A bad or unknown flag (strict `util.parseArgs`), a host that is not a host, or a port outside 0–65535 (`validateHubListen`): the reason and usage on stderr, exit 2 |
+| `--proto` | `tcp` (default: the raw link stream) or `ws` (every link inside WebSocket, [protocol.md → WebSocket carriage](protocol.md#websocket-carriage), so a TLS tunnel can front the hub: [Behind a tunnel](#behind-a-tunnel)); one of `PROTOS` exactly (`wire/spec.json` → `addr`); a repeat's last value wins. A hub speaks one or the other, never both (the hub speaks first, its `hello`) |
+| Output | `code-inbox hub listening on <host>:<port>` (`tcp`), or `code-inbox hub listening on ws://<host>:<port>/` (`ws`; an IPv6 host bracketed): the address a local client dials. On a non-loopback host, a second line on stderr: `code-inbox hub: HOST is not loopback: the port is open to the network and its traffic (records and metadata) is plaintext; to expose the hub over TLS, keep it on loopback and front it with a tunnel (--proto ws)`; loopback is silent |
+| Refusals | A bad or unknown flag (strict `util.parseArgs`), a host that is not a host, a port outside 0–65535, or a proto not in `PROTOS` (`validateHubListen`): the reason and usage on stderr, exit 2 |
 | Stop | SIGTERM / SIGINT → `hub.close()` → exit 0 |
 | State | None. A restart loses nothing: clients reconnect and re-register, and writes made meanwhile wait in their outboxes |
 | Imports | Nothing of the plugin host (`server.js`, the engine, store, state, routes, HTTP, MCP, notifier, cc client, config): `src/hub/hub.js` uses the record codec (`src/records.js`, to check announces) and the transport's pure framing, proof and link modules (pinned by a test) |
 
-Exposure is deliberate: bind loopback and front the hub with an SSH tunnel or reverse proxy, or pass `--host`. Installs reach it by adding a connection to its `host:port`; an install may use several hubs, and two installs reach each other through any hub both are connected to.
+Exposure is deliberate: bind loopback and front the hub with an SSH tunnel, a reverse proxy or an HTTP(S) tunnel (`--proto ws`), or pass `--host`. Installs reach it by adding a connection to its `host:port` (or its `ws://` / `wss://` address); an install may use several hubs, and two installs reach each other through any hub both are connected to.
+
+### Behind a tunnel
+
+A hub run with `--proto ws` on loopback can sit behind any tunnel that fronts HTTP(S) and passes WebSocket upgrades; installs then connect to the tunnel's `wss://` URL. TLS comes from the tunnel; the hub still binds only loopback. Any upgrade path is accepted.
+
+| Tunnel | Commands | Installs connect to |
+|---|---|---|
+| cloudflared | `make hub HUB_PROTO=ws` (or `make hub-py HUB_PROTO=ws`), then `cloudflared tunnel --url http://localhost:<HUB_DEFAULT_PORT>` | `wss://<name>.trycloudflare.com/` (a quick tunnel's name changes every run) or a named tunnel's hostname |
+| Tailscale Funnel | `make hub HUB_PROTO=ws`, then `tailscale funnel <port>` (or `--https=8443` / `10000`) | `wss://<node>.<tailnet>.ts.net[:8443\|:10000]/` |
+
+The tunnels' own limits (restarts, unpublished timeouts and bandwidth, Cloudflare's large-file terms): [transport.md → Known limitations](transport.md#known-limitations).
 
 ### Limits (`wire/spec.json`)
 
@@ -41,11 +53,12 @@ Every constant below is defined in `wire/spec.json` (sections `hub`, `hubLink`, 
 | `HUB_CHUNK_BYTES`, `HUB_DATA_ID_BYTES` | raw bytes per binary `data` frame; the stream id before them (the link's binary limit is their sum) |
 | `STREAM_ID_MAX` | the largest stream id on a link |
 | `ANNOUNCE_MAX_BYTES` | one announce: an `announce` frame's `rec`, a `peer` frame's |
-| `TCP_HELLO_FRAME_MAX`, `TCP_HANDSHAKE_MS`, `TCP_FRAME_MS`, `TCP_IDLE_MS`, `TCP_PING_MS` | as for endpoint sessions: frame size before `ok`; registration deadline; a partial frame; silence; keepalive |
+| `TCP_HELLO_FRAME_MAX`, `TCP_HANDSHAKE_MS`, `TCP_FRAME_MS`, `TCP_IDLE_MS`, `TCP_PING_MS` | as for endpoint sessions: frame size before `ok`; registration deadline (over `ws` it also covers the upgrade); a partial frame; silence; keepalive |
+| `WS_PAYLOAD_MAX`, `WS_HANDSHAKE_MAX` (section `ws`) | `--proto ws` only: the largest WebSocket frame payload (larger is closed 1009, judged from the header); the upgrade request's head |
 
-**Memory bound.** The hub holds at most the whole total, `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` unflushed bytes, toward one link (with the shipped constants, 256 MiB plus 64 KiB), so at most `HUB_MAX_LINKS` times that in all. The bound is reached only by links that stop reading while others send to them. Announces held: at most `HUB_MAX_LINKS` × `TCP_MAX_IDENTITIES` × `ANNOUNCE_MAX_BYTES` (16 MiB with the shipped constants), in memory only. Whoever runs the hub and wants less passes smaller `limits` to `createHub`.
+**Memory bound.** The hub holds at most the whole total, `HUB_MAX_STREAMS` × `HUB_WRITE_BUFFER_MAX` + `HUB_CONTROL_BUFFER_MAX` unflushed bytes, toward one link (with the shipped constants, 256 MiB plus 64 KiB), so at most `HUB_MAX_LINKS` times that in all. The bound is reached only by links that stop reading while others send to them. Over `--proto ws` it is unchanged: the WebSocket end holds no write buffer of its own once open, only up to one frame being decoded and the hub's `hello` until the upgrade, and the framing bytes (at most 14 per `WS_PAYLOAD_MAX`) count in the same totals. Announces held: at most `HUB_MAX_LINKS` × `TCP_MAX_IDENTITIES` × `ANNOUNCE_MAX_BYTES` (16 MiB with the shipped constants), in memory only. Whoever runs the hub and wants less passes smaller `limits` to `createHub`.
 
-`createHub({host, port, limits, schedule, createServer})` → `{listen(): Promise<{host, port}>, close(), stats()}`; `limits` overrides any of `HUB_LIMITS` (tests). `stats()` → `{listening, links, handshaking, fps, streams, announces, rosterPending, handshakeFailures, dropped}`; `announces` counts announces held, `rosterPending` the roster entries waiting for their links; `dropped` counts `data` for an unknown stream and every frame a link could not take (data, control, the hub's own pings and pongs), never a waiting roster entry.
+`createHub({host, port, proto, limits, schedule, createServer})` → `{listen(): Promise<{host, port}>, close(), stats()}`; `limits` overrides any of `HUB_LIMITS` (tests). `stats()` → `{listening, links, handshaking, fps, streams, announces, rosterPending, handshakeFailures, dropped}`; `announces` counts announces held, `rosterPending` the roster entries waiting for their links; `dropped` counts `data` for an unknown stream and every frame a link could not take (data, control, the hub's own pings and pongs), never a waiting roster entry.
 
 ## Hub server behaviour (`src/hub/hub.js`)
 
@@ -136,8 +149,8 @@ A configured connection (`src/transport/connection.js`) whose far end says `hell
 
 1. **Trust assumption (owner ruling).** Hubs and the clients on them are trusted parties: no defence is designed against their abuse (no rate limits, no presence anti-spoofing, no announce-forgery handling beyond the signature check). [transport.md → Network security](transport.md#network-security) lists what is kept.
 2. **Open port.**
-   - The hub binds `127.0.0.1` unless whoever runs the hub passes `--host`; exposing it is explicit (a wildcard, an interface IP, or an SSH tunnel or reverse proxy to loopback), and a non-loopback host logs a plaintext warning.
-   - No TLS, no accounts, no allow-list: any key holder can register the fingerprints whose keys it holds.
+   - The hub binds `127.0.0.1` unless whoever runs the hub passes `--host`; exposing it is explicit (a wildcard, an interface IP, or an SSH tunnel, reverse proxy or HTTP(S) tunnel to loopback), and a non-loopback host logs a plaintext warning.
+   - No TLS of its own (a `wss://` client gets TLS only as far as the tunnel in front of a `--proto ws` hub, which sees the plaintext stream), no accounts, no allow-list: any key holder can register the fingerprints whose keys it holds.
    - On the client, a connection is saved through `POST api/network` behind the mutating-request guard.
 3. **What an unauthenticated connection can make the hub do:** take one link slot and one handshake slot; generate one nonce and write one `hello`; buffer at most `TCP_HELLO_FRAME_MAX` and parse at most two small frames; run up to `TCP_MAX_IDENTITIES` Ed25519 verifies within `TCP_HANDSHAKE_MS`. It cannot open a stream, give an announce, receive the roster, or cause any signing (the hub has no key) or log line.
 4. **Kept limits** (realistic load): `HUB_MAX_LINKS`, `HUB_MAX_HANDSHAKING` at accept; phase frame limits checked from the header; exact schemas per role and phase; deadlines; `HUB_MAX_STREAMS` per link; `HUB_WRITE_BUFFER_MAX` per stream end, the data total and the whole total per link ([Memory bound](#limits-wirespecjson)): a receiver that does not keep up loses streams (`LIMIT`) and control notices (dropped), never its link, and its roster entries wait. Client side: the core's session caps apply to streams; `HUB_STREAM_BUFFER_MAX` per paused stream; the session limits inside every stream.

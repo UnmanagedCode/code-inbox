@@ -1,5 +1,5 @@
 {
- "description": "Command-line vectors shared by the hub CLIs, run as real processes. usage: a message and the usage text on stderr, nothing on stdout, exit 2. help: the usage text on stdout, exit 0. listen: starts listening and prints one `code-inbox hub listening on HOST:PORT` line (every case uses port 0, so it needs no free port; a repeated flag's last value wins). A process that listens is stopped with SIGTERM.",
+ "description": "Command-line vectors shared by the hub CLIs, run as real processes. usage: a message and the usage text on stderr, nothing on stdout, exit 2. help: the usage text on stdout, exit 0. listen: starts listening and prints one line, `code-inbox hub listening on HOST:PORT` (proto tcp, the default) or `code-inbox hub listening on ws://HOST:PORT/` (proto ws, an IPv6 host bracketed); `proto` names the form expected (absent: tcp). Every case uses port 0, so it needs no free port; a repeated flag's last value wins. A process that listens is stopped with SIGTERM.",
  "cli": [
   {
    "argv": [
@@ -282,6 +282,104 @@
     "--help"
    ],
    "outcome": "help"
+  },
+  {
+   "argv": [
+    "--proto",
+    "ws",
+    "--port",
+    "0"
+   ],
+   "outcome": "listen",
+   "proto": "ws"
+  },
+  {
+   "argv": [
+    "--proto",
+    "tcp",
+    "--port",
+    "0"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--proto=ws",
+    "--port=0",
+    "--host",
+    "::1"
+   ],
+   "outcome": "listen",
+   "proto": "ws"
+  },
+  {
+   "argv": [
+    "--proto",
+    "ws",
+    "--proto",
+    "tcp",
+    "--port",
+    "0"
+   ],
+   "outcome": "listen"
+  },
+  {
+   "argv": [
+    "--proto",
+    "tcp",
+    "--proto",
+    "ws",
+    "--port",
+    "0"
+   ],
+   "outcome": "listen",
+   "proto": "ws"
+  },
+  {
+   "argv": [
+    "--proto"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--proto="
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--proto",
+    "WS",
+    "--port",
+    "0"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--proto",
+    "http",
+    "--port",
+    "0"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--proto",
+    "",
+    "--port",
+    "0"
+   ],
+   "outcome": "usage"
+  },
+  {
+   "argv": [
+    "--pro",
+    "ws"
+   ],
+   "outcome": "usage"
   }
  ]
 }

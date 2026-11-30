@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { startHub } from './hubHelpers.mjs';
+import { hubAddr, startHub } from './hubHelpers.mjs';
 
 // The hub implementations the hub tests run against: the Node hub in-process and the Python hub (hub-py/) as a
 // subprocess, driven through a test harness (hub-py/tests/harness.py) for what the Node tests reach in-process: the
@@ -11,8 +11,9 @@ import { startHub } from './hubHelpers.mjs';
 // subtests; the Python one is skipped with a visible reason when it is not installed (`make setup-py`), and the
 // whole module throws instead when CODE_INBOX_REQUIRE_PYHUB=1.
 //
-// impl.start(t, {limits, port}) → {hub: {stats(), close()}, port, addr, accepted}: `accepted[i]` has cork(),
-// uncork() and writableLength() for the i-th accepted socket. Every call may be awaited; the Python hub's are RPCs.
+// impl.start(t, {limits, port, proto}) → {hub: {stats(), close()}, port, addr, accepted}: `accepted[i]` has cork(),
+// uncork() and writableLength() for the i-th accepted TCP socket (under the WebSocket with proto 'ws'); `addr` is the
+// hub's connection address for `proto`. Every call may be awaited; the Python hub's are RPCs.
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const HARNESS = path.join(ROOT, 'hub-py', 'tests', 'harness.py');
@@ -23,13 +24,13 @@ const ACCEPTED_MAX = 16;
 
 const nodeImpl = {
   name: 'node',
-  async start(t, { limits, port } = {}) {
+  async start(t, { limits, port, proto } = {}) {
     const accepted = [];
     const createServer = (onConn) => net.createServer((s) => {
       accepted.push({ cork: () => s.cork(), uncork: () => s.uncork(), writableLength: () => s.writableLength });
       onConn(s);
     });
-    const started = await startHub(t, { limits, createServer, ...(port === undefined ? {} : { port }) });
+    const started = await startHub(t, { limits, createServer, proto, ...(port === undefined ? {} : { port }) });
     return { ...started, accepted };
   },
 };
@@ -50,8 +51,8 @@ if (found.reason && REQUIRE) throw new Error(`the Python hub is required (CODE_I
 const pyImpl = {
   name: 'py',
   skip: found.reason ? `Python hub unavailable (${found.reason}): run make setup-py` : undefined,
-  async start(t, { limits, port = 0 } = {}) {
-    const child = spawn(found.python, [HARNESS, '--port', String(port), '--limits', JSON.stringify(limits ?? {})], { env: { PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'inherit'] });
+  async start(t, { limits, port = 0, proto = 'tcp' } = {}) {
+    const child = spawn(found.python, [HARNESS, '--port', String(port), '--proto', proto, '--limits', JSON.stringify(limits ?? {})], { env: { PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'inherit'] });
     t.after(() => { child.stdin.end(); child.kill('SIGKILL'); });
     const pending = new Map();
     let next = 0;
@@ -87,7 +88,7 @@ const pyImpl = {
     const accepted = Array.from({ length: ACCEPTED_MAX }, (_, i) => ({
       cork: () => rpc('cork', i), uncork: () => rpc('uncork', i), writableLength: () => rpc('writableLength', i),
     }));
-    return { hub: { stats: () => rpc('stats'), close: () => rpc('close') }, port: bound, addr: `127.0.0.1:${bound}`, accepted };
+    return { hub: { stats: () => rpc('stats'), close: () => rpc('close') }, port: bound, addr: hubAddr(bound, proto), accepted };
   },
 };
 

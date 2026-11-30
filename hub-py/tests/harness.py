@@ -2,7 +2,7 @@
 a Node test can reach what it reaches in-process on the Node hub (the stats, and the accepted sockets to cork). Not
 packaged and imported by nothing in code_inbox_hub.
 
-    python harness.py --port N --limits JSON
+    python harness.py --port N --proto tcp|ws --limits JSON
     stdout: `listening <port>`, then one reply line per command
     stdin:  {"id", "op": "stats" | "cork" | "uncork" | "writableLength" | "close", "i"?: accepted socket index}
             → {"id", "ok": value} or {"id", "error": message}
@@ -17,7 +17,7 @@ from code_inbox_hub.hub import create_hub
 from code_inbox_hub.netio import create_server
 
 
-async def main(port, limits):
+async def main(port, proto, limits):
     loop = asyncio.get_running_loop()
     accepted = []
 
@@ -25,7 +25,7 @@ async def main(port, limits):
         """The default server, recording each accepted socket before the hub's accept check."""
         return create_server(lambda s: (accepted.append(s), accept(s)))
 
-    hub = create_hub(host='127.0.0.1', port=port, limits=limits, create_server=tap)
+    hub = create_hub(host='127.0.0.1', port=port, proto=proto, limits=limits, create_server=tap)
     bound = await hub.listen()
     print(f"listening {bound['port']}", flush=True)
 
@@ -64,8 +64,9 @@ async def main(port, limits):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=0)
+    ap.add_argument('--proto', default='tcp')
     ap.add_argument('--limits', default='{}')
     args = ap.parse_args()
     with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-        runner.run(main(args.port, json.loads(args.limits)))
+        runner.run(main(args.port, args.proto, json.loads(args.limits)))
     sys.exit(0)

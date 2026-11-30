@@ -15,14 +15,14 @@ const opts = { skip: !HAS_MAKE && 'make is not on PATH' };
 const scrub = (env = {}) => ({ PATH: process.env.PATH, ...env });
 const make = (args, env) => spawnSync('make', ['-C', ROOT, ...args], { env: scrub(env), encoding: 'utf8', timeout: 20000 });
 
-// Invariant: HUB_HOST and HUB_PORT, on the command line or in the environment, become the Python hub's --host and
-// --port, the same mapping `make hub` uses.
-test('make hub-py maps HUB_HOST and HUB_PORT to flags', opts, () => {
-  const expected = /exec hub-py\/\.venv\/bin\/python -m code_inbox_hub --host '0\.0\.0\.0' --port '9000'/;
-  const cli = make(['-n', 'hub-py', 'HUB_HOST=0.0.0.0', 'HUB_PORT=9000']);
+// Invariant: HUB_HOST, HUB_PORT and HUB_PROTO, on the command line or in the environment, become the Python hub's
+// --host, --port and --proto, the same mapping `make hub` uses.
+test('make hub-py maps HUB_HOST, HUB_PORT and HUB_PROTO to flags', opts, () => {
+  const expected = /exec hub-py\/\.venv\/bin\/python -m code_inbox_hub --host '0\.0\.0\.0' --port '9000' --proto 'ws'/;
+  const cli = make(['-n', 'hub-py', 'HUB_HOST=0.0.0.0', 'HUB_PORT=9000', 'HUB_PROTO=ws']);
   assert.equal(cli.status, 0, cli.stderr);
   assert.match(cli.stdout, expected);
-  const viaEnv = make(['-n', 'hub-py'], { HUB_HOST: '0.0.0.0', HUB_PORT: '9000' });
+  const viaEnv = make(['-n', 'hub-py'], { HUB_HOST: '0.0.0.0', HUB_PORT: '9000', HUB_PROTO: 'ws' });
   assert.match(viaEnv.stdout, expected);
 });
 
@@ -31,7 +31,7 @@ test('make hub-py with no variables passes no flags', opts, () => {
   const r = make(['-n', 'hub-py'], { HOST: 'x', PORT: '1' });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^exec hub-py\/\.venv\/bin\/python -m code_inbox_hub\s*$/m);
-  assert.doesNotMatch(r.stdout, /--host|--port/);
+  assert.doesNotMatch(r.stdout, /--host|--port|--proto/);
 });
 
 // Invariant: without the venv, hub-py and test-py fail (never skip) and say to run setup-py.
