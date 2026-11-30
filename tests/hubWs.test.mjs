@@ -43,27 +43,30 @@ eachHub('over ws: links register, the roster flows, and installs exchange messag
   assert.equal((await hub.stats()).links, 4);
 });
 
-// What the hub at `port` answers `request`: its HTTP status, and that it then closes the connection.
+// What the hub at `port` answers `request` before it closes the connection: [the HTTP status, the bytes that follow
+// the response head].
 async function answer(port, request) {
   const s = net.connect({ host: '127.0.0.1', port });
-  let got = '';
-  s.on('data', (c) => { got += c.toString('latin1'); });
+  let got = Buffer.alloc(0);
+  s.on('data', (c) => { got = Buffer.concat([got, c]); });
   s.on('error', () => {});
   await once(s, 'connect');
   s.write(request);
   await once(s, 'close');
-  return Number(/^HTTP\/1\.1 (\d{3}) /.exec(got)?.[1] ?? 0);
+  const end = got.indexOf('\r\n\r\n');
+  return [Number(/^HTTP\/1\.1 (\d{3}) /.exec(got.toString('latin1'))?.[1] ?? 0), end < 0 ? null : got.subarray(end + 4).toString('hex')];
 }
 
 // Invariant: both hubs refuse a request that is not a WebSocket upgrade with the same status (the vectors' 426 for a
-// plain GET; 400 for a raw TCP hub client's hello) and close it, never sending a hello into it.
+// plain GET; 400 for a raw TCP hub client's hello) and close it: nothing follows the refusal's head, so the hub's
+// queued hello never reaches a connection that did not upgrade.
 test('a plain GET and a raw TCP client get the same refusal from both hubs', async (t) => {
   const statuses = {};
   await eachHubOnce(t, async (impl, st) => {
     const { port } = await impl.start(st, WS);
     statuses[impl.name] = [await answer(port, 'GET / HTTP/1.1\r\nHost: x\r\n\r\n'), await answer(port, Buffer.from('0000004a7b2274223a2268656c6c6f22', 'hex'))];
   });
-  for (const [name, got] of Object.entries(statuses)) assert.deepEqual(got, [426, 400], name);
+  for (const [name, got] of Object.entries(statuses)) assert.deepEqual(got, [[426, ''], [400, '']], name);
 });
 
 // Runs `fn(impl, st)` for each available hub as a subtest of `t`.

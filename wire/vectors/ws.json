@@ -600,6 +600,248 @@
    ],
    "error": "WS_PROTOCOL",
    "closeCode": 1002
+  },
+  {
+   "name": "a masked 16-bit length to a server",
+   "role": "server",
+   "input": [
+    "82fe012c37fa213d",
+    {
+     "fill": "925f8498",
+     "len": 300
+    }
+   ],
+   "splits": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    8,
+    150
+   ],
+   "out": [
+    {
+     "op": "data",
+     "fill": "a5",
+     "len": 300
+    }
+   ]
+  },
+  {
+   "name": "a masked 16-bit length of 65535 to a server",
+   "role": "server",
+   "input": [
+    "82feffff37fa213d",
+    {
+     "fill": "925f8498",
+     "len": 65535
+    }
+   ],
+   "splits": [
+    3,
+    8,
+    9
+   ],
+   "out": [
+    {
+     "op": "data",
+     "fill": "a5",
+     "len": 65535
+    }
+   ]
+  },
+  {
+   "name": "a masked empty binary frame to a server",
+   "role": "server",
+   "input": [
+    "828037fa213d"
+   ],
+   "out": [
+    {
+     "op": "data",
+     "hex": ""
+    }
+   ]
+  },
+  {
+   "name": "a masked close with a code and a reason",
+   "role": "server",
+   "input": [
+    "888537fa213d3413434452"
+   ],
+   "out": [
+    {
+     "op": "close",
+     "code": 1001
+    }
+   ]
+  },
+  {
+   "name": "a masked close without a code is 1005",
+   "role": "server",
+   "input": [
+    "888037fa213d"
+   ],
+   "out": [
+    {
+     "op": "close",
+     "code": 1005
+    }
+   ]
+  },
+  {
+   "name": "frames before a bad one are yielded to a server",
+   "role": "server",
+   "input": [
+    "828237fa213d5891",
+    "818137fa213d4f"
+   ],
+   "out": [
+    {
+     "op": "data",
+     "hex": "6f6b"
+    }
+   ],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1003
+  },
+  {
+   "name": "WS_PAYLOAD_MAX + 1 masked to a server is refused from the header",
+   "role": "server",
+   "input": [
+    "82ff000000000001000137fa213d"
+   ],
+   "out": [],
+   "error": "WS_LIMIT",
+   "closeCode": 1009
+  },
+  {
+   "name": "WS_PAYLOAD_MAX + 1 to a server is refused before its mask key arrives",
+   "role": "server",
+   "input": [
+    "82ff0000000000010001"
+   ],
+   "out": [],
+   "error": "WS_LIMIT",
+   "closeCode": 1009
+  },
+  {
+   "name": "a masked 64-bit length with the MSB set",
+   "role": "server",
+   "input": [
+    "82ff800000000000000137fa213d"
+   ],
+   "out": [],
+   "error": "WS_LIMIT",
+   "closeCode": 1009
+  },
+  {
+   "name": "a masked 64-bit length over 32 bits",
+   "role": "server",
+   "input": [
+    "82ff000000010000000037fa213d"
+   ],
+   "out": [],
+   "error": "WS_LIMIT",
+   "closeCode": 1009
+  },
+  {
+   "name": "RSV1 set on a masked frame",
+   "role": "server",
+   "input": [
+    "c28137fa213d37"
+   ],
+   "out": [],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
+  },
+  {
+   "name": "RSV3 set on a masked frame",
+   "role": "server",
+   "input": [
+    "928137fa213d37"
+   ],
+   "out": [],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
+  },
+  {
+   "name": "masked opcode 3",
+   "role": "server",
+   "input": [
+    "838037fa213d"
+   ],
+   "out": [],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
+  },
+  {
+   "name": "masked opcode 11",
+   "role": "server",
+   "input": [
+    "8b8037fa213d"
+   ],
+   "out": [],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
+  },
+  {
+   "name": "a masked fragmented ping",
+   "role": "server",
+   "input": [
+    "098037fa213d"
+   ],
+   "out": [],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
+  },
+  {
+   "name": "a masked ping of 126 bytes",
+   "role": "server",
+   "input": [
+    "89fe007e37fa213d"
+   ],
+   "out": [],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
+  },
+  {
+   "name": "a masked close of one byte",
+   "role": "server",
+   "input": [
+    "888137fa213d34"
+   ],
+   "out": [],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
+  },
+  {
+   "name": "a masked continuation with no message open",
+   "role": "server",
+   "input": [
+    "808137fa213d4f"
+   ],
+   "out": [],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
+  },
+  {
+   "name": "a new masked binary frame inside a fragmented message",
+   "role": "server",
+   "input": [
+    "028137fa213d56",
+    "828137fa213d55"
+   ],
+   "out": [
+    {
+     "op": "data",
+     "hex": "61"
+    }
+   ],
+   "error": "WS_PROTOCOL",
+   "closeCode": 1002
   }
  ],
  "encode": [

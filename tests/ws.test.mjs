@@ -113,16 +113,36 @@ test('a write over WS_PAYLOAD_MAX arrives intact as several frames', async (t) =
 });
 
 // Invariant (Node's write-callback meaning, which the hub's per-stream budgets rely on): each write's callback runs
-// exactly once, after its bytes are flushed (writableLength back to 0), and with an error for writes a destroy cuts.
+// exactly once and only after its own bytes are flushed: toward a receiver that stops reading, a write still in the
+// buffer has not called back, and when any write calls back only later writes' bytes are still buffered (FIFO). Writes
+// a destroy cuts call back with an error.
 test('each write callback runs once after the flush, or with an error on destroy', async (t) => {
   const srv = await server(t);
   const c = client(t, srv.port);
   const s = await srv.accepted();
-  collect(c);
+  const got = collect(c);
+  await waitFor(() => s.writableLength === 0, 'the upgrade');
+  c.pause(); // the receiver stops reading: kernel buffers fill, then the sender's own buffer
+  const CHUNK = 1024 * 1024;
+  const WIRE = CHUNK + (CHUNK / WS_PAYLOAD_MAX) * 10; // one write's bytes with its frame headers
   const calls = [];
-  for (let i = 0; i < 3; i += 1) s.write(crypto.randomBytes(WS_PAYLOAD_MAX + 1), (err) => calls.push(err ?? null));
-  await waitFor(() => calls.length === 3, 'three callbacks');
-  assert.deepEqual(calls, [null, null, null]);
+  const heldAt = []; // per write: s.writableLength when its callback ran
+  let n = 0;
+  while (n < 64 && !(n > 0 && s.writableLength > 0 && calls.length < n)) {
+    const i = n;
+    s.write(crypto.randomBytes(CHUNK), (err) => { calls.push({ i, err: err ?? null }); heldAt[i] = s.writableLength; });
+    n += 1;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.ok(s.writableLength > 0 && calls.length < n, `the receiver's buffers filled (${n} MiB written)`);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(calls.length < n, 'the write still buffered has not called back');
+  assert.ok(!calls.some((x) => x.i === n - 1), 'the last write has not called back');
+  c.resume();
+  await waitFor(() => calls.length === n && got.bytes.length === n * CHUNK, 'every callback and every byte', 10_000);
+  assert.deepEqual(calls.map((x) => x.i), [...Array(n).keys()], 'once each, in order');
+  assert.ok(calls.every((x) => x.err === null));
+  heldAt.forEach((held, i) => assert.ok(held <= (n - 1 - i) * WIRE, `write ${i} called back with ${held} bytes held: only later writes may be`));
   assert.equal(s.writableLength, 0);
   // Before the upgrade: queued writes fail when the socket is destroyed.
   const early = client(t, srv.port);
@@ -136,7 +156,7 @@ test('each write callback runs once after the flush, or with an error on destroy
   await waitFor(() => late.length === 1, 'the late callback');
   assert.ok(late[0] instanceof Error);
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual([calls.length, failed.length, late.length], [3, 1, 1], 'never twice');
+  assert.deepEqual([calls.length, failed.length, late.length], [n, 1, 1], 'never twice');
 });
 
 // Invariant (the greeting's hand-off): pause() inside a `data` event holds every later payload, even ones already

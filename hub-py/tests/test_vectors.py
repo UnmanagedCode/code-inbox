@@ -196,10 +196,13 @@ class WsVectors(unittest.TestCase):
                 self.assertEqual(r, ('refuse', c['status']), c['name'])
 
     def test_decode(self):
-        """The server-side decode rows, whole and split at each listed offset."""
-        for c in vector('ws')['decode']:
-            if c['role'] != 'server':
-                continue
+        """The server-side decode rows, whole and split at each listed offset. They cover every length form (7, 16
+        and 64 bits) and the WS_LIMIT guard, so the hub's decoder is pinned on each path."""
+        rows = [c for c in vector('ws')['decode'] if c['role'] == 'server']
+        forms = {ws_bytes(c['input'])[1] & 0x7F for c in rows}
+        self.assertTrue({126, 127} <= forms and min(forms) < 126, sorted(forms))
+        self.assertTrue(any(c.get('error') == 'WS_LIMIT' for c in rows))
+        for c in rows:
             data = ws_bytes(c['input'])
             for at in [None, *c.get('splits', [])]:
                 d = ws.WsDecoder()
