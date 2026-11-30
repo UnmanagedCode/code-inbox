@@ -132,9 +132,13 @@ export function createServer({ routes, distDir, statusFor, uploadStallMs = UPLOA
       let body;
       if (route.raw) {
         // The body is not read on any refusal: the connection closes once the answer is out. A body that goes silent
-        // for uploadStallMs ends the request (the handler's read fails and removes what it wrote).
+        // for uploadStallMs ends the request (the handler's read fails, UPLOAD_STALLED, and removes what it wrote).
+        // Only the body is watched: once it has all arrived, the handler takes as long as it needs.
         endAfterAnswer(req, res);
-        req.setTimeout(uploadStallMs, () => req.destroy(new Error(`the upload sent nothing for ${uploadStallMs} ms`)));
+        req.setTimeout(uploadStallMs, () => {
+          if (!req.complete) req.destroy(new CodedError('UPLOAD_STALLED', `the upload sent nothing for ${uploadStallMs} ms`));
+        });
+        req.once('end', () => req.setTimeout(0));
         const refusal = crossSiteRefusal(req.headers);
         if (refusal) return sendJson(res, 403, { error: `cross-site request refused: ${refusal}`, code: 'FORBIDDEN' });
         if (!OCTET_TYPE.test((req.headers['content-type'] ?? '').trim())) return sendJson(res, 415, { error: 'Content-Type must be application/octet-stream', code: 'UNSUPPORTED_MEDIA_TYPE' });

@@ -7,8 +7,8 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { BODY_MAX_BYTES } from '../src/records.js';
-import { CSP } from '../src/http.js';
-import { PAGE_HEADERS, fakeCc, listen, makeInstall, makeNetwork, mcpCall, request, syncAll, tmpDir } from './helpers.mjs';
+import { CSP, createServer } from '../src/http.js';
+import { PAGE_HEADERS, captureLog, fakeCc, listen, makeInstall, makeNetwork, mcpCall, request, syncAll, tmpDir } from './helpers.mjs';
 
 const hasSecurityHeaders = (r) => {
   assert.equal(r.headers['content-security-policy'], CSP, `CSP on ${r.status}`);
@@ -483,7 +483,8 @@ test('POST …/file/fetch and …/file/delete drive a receiver\'s copy; refusals
 // uploadStallMs of silence: the request is closed and its partial upload removed, so nothing waits forever (cc's
 // proxy keeps the connection open after the browser cancels).
 test('an upload that goes silent mid-body is ended and leaves no tmp file', async () => {
-  const { a, inbox, port, close } = await filePair({ uploadStallMs: 200 });
+  const logged = captureLog();
+  const { a, inbox, port, close } = await filePair({ uploadStallMs: 200, log: logged });
   const sock = net.connect(port, '127.0.0.1');
   await once(sock, 'connect');
   sock.on('error', () => {});
@@ -493,7 +494,27 @@ test('an upload that goes silent mid-body is ended and leaves no tmp file', asyn
   await Promise.race([once(sock, 'close'), new Promise((_, no) => setTimeout(() => no(new Error('the stalled upload was never ended')), 5000))]);
   await waitUntil(() => uploadDir(a).length === 0);
   assert.deepEqual(a.engine.messages(inbox), []);
+  assert.deepEqual(logged.lines.filter((l) => l.includes('request failed')), [], 'a stall is expected, not a failure to log');
   await close();
+});
+
+// Invariant (the stall limit watches only the body): once the whole body has arrived, however long the handler then
+// takes (a store write, delivery, the engine lock) the request is answered normally, never cut off as a stall.
+test('a fully received upload whose handler outlasts the stall limit still gets its answer', async (t) => {
+  const route = {
+    method: 'POST', path: /^\/api\/slow$/, mutating: true, raw: { maxBytes: 1000 },
+    handler: async ({ stream }) => {
+      let n = 0;
+      for await (const c of stream.iterator({ destroyOnReturn: false })) n += c.length;
+      await new Promise((r) => setTimeout(r, 400));
+      return { got: n };
+    },
+  };
+  const server = createServer({ routes: [route], distDir: tmpDir(), statusFor: () => 500, uploadStallMs: 100, log: captureLog() });
+  const port = await listen(server);
+  t.after(() => server.close());
+  const r = await upload(port, '/api/slow', [Buffer.alloc(10, 1)], { length: 10 });
+  assert.deepEqual([r.error, r.status, r.json], [undefined, 200, { got: 10 }]);
 });
 
 // Invariant: the stall limit is on silence, not on the upload's total time: a slow upload that keeps sending lasts

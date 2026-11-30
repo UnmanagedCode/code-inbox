@@ -249,8 +249,9 @@ describe('ComposeBox', () => {
     type(''); // no draft left for the next test
   });
 
-  // Invariant: Cancel aborts the upload: the request is cancelled, the row goes, and a cancel is no error.
-  it('Cancel aborts the upload without an error', async () => {
+  // Invariant: Cancel aborts the upload: the request is cancelled, the row goes, and a cancel is no error. Send and
+  // Attach are free again at once, and a later attach uploads.
+  it('Cancel aborts the upload without an error and frees Send and Attach', async () => {
     vi.stubGlobal('XMLHttpRequest', FakeXhr);
     const onSent = vi.fn();
     render(<ComposeBox inboxId={FILES} onSent={onSent} />);
@@ -261,6 +262,37 @@ describe('ComposeBox', () => {
     expect(FakeXhr.last!.aborted).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(onSent).not.toHaveBeenCalled();
+    expect((screen.getByRole('button', { name: 'Attach file' }) as HTMLButtonElement).disabled).toBe(false);
+    type('ready');
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false);
+    type('');
+    attach('again.pdf');
+    await waitFor(() => expect(FakeXhr.all).toHaveLength(2));
+    expect(FakeXhr.last!.url).toBe(`api/inboxes/${FILES}/files?name=again.pdf`);
+    act(() => FakeXhr.last!.answer(200, { id: 'm2', inbox: FILES, file: { name: 'again.pdf', size: 9, sha256: 'c'.repeat(64) } }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+  });
+
+  // Invariant: a refused text send before an attach stops there (no upload), keeps the text, shows the code, and frees
+  // Send and Attach: a later Send goes out.
+  it('a refused text send before an attach uploads nothing and frees Send and Attach', async () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+    let refuse = true;
+    const calls = stubFetch(() => (refuse ? { status: 409, body: { error: 'not a member', code: 'NOT_MEMBER' } } : { status: 200, body: { id: 't2', inbox: FILES } }));
+    const onSent = vi.fn();
+    render(<ComposeBox inboxId={FILES} onSent={onSent} />);
+    type('first words');
+    attach();
+    expect((await screen.findByRole('alert')).textContent).toContain('NOT_MEMBER');
+    expect(FakeXhr.all).toHaveLength(0);
+    expect(box().value).toBe('first words');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Attach file' }) as HTMLButtonElement).disabled).toBe(false));
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false);
+    refuse = false;
+    send();
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(calls).toHaveLength(2);
+    expect(box().value).toBe('');
   });
 
   // Invariant: a refused upload names its code, and one cut off by cc's request timeout says so.
