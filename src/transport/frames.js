@@ -1,4 +1,4 @@
-import { ANNOUNCE_MAX_BYTES, FP_RE, RECORD_MAX_BYTES } from '../records.js';
+import { ANNOUNCE_MAX_BYTES, FILE_MAX_BYTES, FP_RE, ID_RE, RECORD_MAX_BYTES, SHA256_RE } from '../records.js';
 import { WIRE } from '../wire.js';
 import { isRoute } from './index.js';
 
@@ -172,6 +172,9 @@ function schemaOf(fields) {
 }
 
 const route = (v) => (isRoute(v) ? v : bad('an invalid route'));
+const isFileId = (v) => Number.isSafeInteger(v) && v >= 1 && v <= STREAM_ID_MAX;
+const fileId = (f) => { if (!isFileId(f.id)) bad(`id must be an integer 1–${STREAM_ID_MAX}`); };
+const credit = (v) => (Number.isSafeInteger(v) && v >= 1 && v <= FILE_MAX_BYTES ? v : bad('credit must be a positive byte count'));
 const fromTo = (f) => { if (!isFp(f.from) || !isFp(f.to)) bad('from/to must be fingerprints'); };
 const reqId = (f) => { if (!isUint(f.id)) bad('id must be a non-negative integer'); };
 
@@ -210,6 +213,17 @@ const SCHEMAS = {
     });
     return { ...f, routes };
   }],
+  // The file channel (src/transport/fileChannel.js): the JSON frames around the binary `fdata`.
+  fget: [['t', 'id', 'from', 'to', 'route', 'msg', 'sha256', 'offset', 'credit'], (f) => {
+    fromTo(f); fileId(f);
+    if (typeof f.msg !== 'string' || !ID_RE.test(f.msg)) bad('msg must be a record id');
+    if (typeof f.sha256 !== 'string' || !SHA256_RE.test(f.sha256)) bad('sha256 must be 64 hex');
+    if (!Number.isSafeInteger(f.offset) || f.offset < 0 || f.offset > FILE_MAX_BYTES) bad('offset must be a byte offset');
+    return { ...f, route: route(f.route), credit: credit(f.credit) };
+  }],
+  fack: [['t', 'id', 'from', 'to', 'credit'], (f) => { fromTo(f); fileId(f); credit(f.credit); return f; }],
+  fend: [['t', 'id', 'from', 'to', 'status'], (f) => { fromTo(f); fileId(f); if (f.status !== 'ok' && f.status !== 'absent') bad('status must be ok or absent'); return f; }],
+  fcancel: [['t', 'id', 'from', 'to'], (f) => { fromTo(f); fileId(f); return f; }],
   ping: COMMON.ping,
   pong: COMMON.pong,
   bye: COMMON.bye,
@@ -222,8 +236,39 @@ export const PHASES = {
   'prove-dial': ['prove', 'bye'],
   'prove-accept': ['prove', 'bye'],
   ok: ['ok', 'bye'],
-  ready: ['rec', 'pull', 'recs', 'ping', 'pong', 'bye'],
+  ready: ['rec', 'pull', 'recs', 'fget', 'fack', 'fend', 'fcancel', 'ping', 'pong', 'bye'],
 };
+
+// ---- the file channel's binary frame (endpoint sessions; docs/protocol.md → File channel) ----
+
+// `fdata` = [length word: BINARY_FLAG + 4 + n][u32 big-endian transfer id][n raw bytes]. The chunk is sized so one
+// whole `fdata` frame (its length word included) is exactly one hub `data` payload: through a hub it travels as one
+// `data` frame.
+export const FILE_DATA_ID_BYTES = 4;
+export const FILE_CHUNK_BYTES = H.HUB_CHUNK_BYTES - 4 - FILE_DATA_ID_BYTES;
+
+// Writes the length word and id of an `fdata` frame of `n` payload bytes into the first 8 bytes of `frame`, whose
+// payload follows: a sender reads the file straight into the frame, with no copy.
+export function writeFileDataHeader(frame, id, n) {
+  frame.writeUInt32BE(BINARY_FLAG + FILE_DATA_ID_BYTES + n, 0);
+  frame.writeUInt32BE(id, 4);
+  return frame;
+}
+
+export function encodeFileData(id, bytes) {
+  const out = writeFileDataHeader(Buffer.allocUnsafe(4 + FILE_DATA_ID_BYTES + bytes.length), id, bytes.length);
+  out.set(bytes, 4 + FILE_DATA_ID_BYTES);
+  return out;
+}
+
+// A binary frame's body on a ready endpoint session, as `fdata` → {t: 'fdata', id, b}. The decoder's binary limit
+// already capped its size; an id of 0 or a body without bytes is PROTOCOL.
+export function parseFileData(body) {
+  if (body.length <= FILE_DATA_ID_BYTES) bad('an fdata frame needs an id and at least one byte');
+  const id = body.readUInt32BE(0);
+  if (id === 0) bad(`id must be an integer 1–${STREAM_ID_MAX}`);
+  return { t: 'fdata', id, b: body.subarray(FILE_DATA_ID_BYTES) };
+}
 
 // Validates a decoded frame against its exact schema for `phase`. Resolves the frame with record, key and sig
 // fields decoded to bytes; throws FrameError PROTOCOL for an unknown `t`, a frame the phase does not allow, or

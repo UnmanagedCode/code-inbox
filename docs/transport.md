@@ -50,6 +50,7 @@ The engine builds its transport with `makeTransport(config, view)` (`server.js` 
 | `view.` | Returns | Source |
 |---|---|---|
 | `mayPull(peer, route)` | whether to name `route` in a pull from `peer`: the directory, this install's own mailbox, or an inbox `peer` is a party or current member of here | `mayPull` (`src/state.js`) |
+| `mayRead(reader, route)` | whether `reader` may read `route` here: what a sender checks before it serves a file | `mayRead` (`src/state.js`) |
 | `contacts()` | the dial set: card-imported identities (`identities.json` entries with `imported: true`), counterparties of records this install signed (`to`, `member`), parties and members of every inbox it belongs to | `contactsOf` (`src/state.js`) |
 | `serve(reader, route, since, budgetBytes)` | `{status:'ok', recs:[{seq, bytes}], more, head}` or `{status:'denied'}` (no `head`: a denial reveals nothing of what is held) | the engine's served log (`serveLog`), per route, by acceptance seq: the records **signed by this install**, plus, on a shared inbox **this install owns**, every record it accepted there, whoever signed it; **never the reader's own** records. Gated by `mayRead` (`src/state.js`). `head` = the highest acceptance seq. The log never holds an announce, so the `directory` route serves `inbox-create` records only |
 
@@ -193,11 +194,21 @@ The group of a shared inbox is a star around its owner: members connected only t
 
 ### Files (network mode)
 
-The endpoint has no file channel yet: `setOffers` keeps nothing, `publishing()` is `{}`, and every `fetchFile` throws `FILE_WAITING`. A fetch in network mode therefore waits (the request is kept, and retried on `peerOnline` and the timer).
+The endpoint serves and fetches files over the file channel inside its sessions ([protocol.md → File channel](protocol.md#file-channel)), direct or through a hub alike.
+
+| Concern | Answer |
+|---|---|
+| `setOffers` | Stores the binding's offers (`b.offers`, by route and message id) and nothing else; a transfer of an offer that left the set ends `fend absent` on the next turn (scheduled, judged against the offers then) |
+| Serving | An `fget` is answered from the offers only: the same route, message and sha256, and the fetcher may read the route (`view.mayRead`, `src/state.js` `mayRead`); else `fend absent`. The blob is opened and read chunk by chunk (each read awaited) within the fetcher's credit, sent with `session.writeBytes`. A read that fails (the blob deleted by retention) ends `absent` |
+| `fetchFile` | From the sender's pooled session, credit-driven; with no session for it, the sender is dialed through the hubs (not awaited) and the fetch waits (`FILE_WAITING`). The file store asks again on `peerOnline` and its timer |
+| `publishing` | `{}`: nothing is copied first |
+| `stats().files` | `{serving, fetching, inFlightMax, dropped}`: transfers now; the most bytes one served transfer had unacknowledged; `fdata` for no open transfer |
+
+`writeBytes` writes an encoded binary frame through the same socket members a session already uses (`write`, `writableLength`, `destroy`), under the same write-buffer cap, so any byte pipe a session runs on carries it.
 
 ### Known limitations
 
-- **Network mode carries no file bytes yet.** A file message arrives, but a fetch waits.
+- **A file comes only from its sender.** A member connected only to a shared inbox's owner cannot fetch another member's file (the owner relays records, never files), and a fetch from a sender that is offline waits until it is reachable.
 - **Both ends must be online at once** (or the sender keeps the record in its outbox until the recipient reconnects), except a shared inbox's members, whose records the owner relays: a member only needs to reach the owner.
 - **A shared inbox depends on its owner.** The owner can withhold records (skip, delay, or serve some members and not others); it can never forge, alter or re-route one.
 - **Plaintext, loopback by default** (below).

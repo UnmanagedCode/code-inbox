@@ -630,6 +630,8 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
   const view = {
     contacts: () => contactsOf(index, self, imported()),
     mayPull: (peer, route) => mayPull(index, self, peer, route),
+    // Whether `reader` may read `route` here: what a sender checks before it serves a file on it.
+    mayRead: (reader, route) => mayRead(index, reader, route),
     serve,
   };
 
