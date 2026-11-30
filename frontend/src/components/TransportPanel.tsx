@@ -6,6 +6,7 @@ import { useAction } from '../useAction';
 import { Panel } from './Panel';
 
 type Kind = 'file-share' | 'network';
+type Proto = 'tcp' | 'ws';
 
 const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
@@ -50,6 +51,7 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
   const [listenOn, setListenOn] = useState(t.kind !== 'network' || t.listen !== null);
   const [host, setHost] = useState(t.listen?.host ?? '');
   const [port, setPort] = useState(t.listen ? String(t.listen.port) : '');
+  const [proto, setProto] = useState<Proto>(t.listen?.proto ?? 'tcp');
   const [address, setAddress] = useState('');
   const { busy, error, run } = useAction(refresh);
   const h = host.trim();
@@ -59,7 +61,7 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
   const listen = () => {
     if (!listenOn) return null;
     const p = port.trim();
-    return { ...(h ? { host: h } : {}), ...(p ? { port: /^\d+$/.test(p) ? Number(p) : p } : {}) };
+    return { ...(h ? { host: h } : {}), ...(p ? { port: /^\d+$/.test(p) ? Number(p) : p } : {}), ...(proto === 'ws' ? { proto } : {}) };
   };
   // The saved listener, unchanged, for edits of the connection list.
   const savedListen = () => (t.kind === 'network' ? t.listen : listen());
@@ -68,7 +70,7 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
       <dl className="facts">
         <dt>In use</dt><dd>{t.configured && t.kind ? DESCRIBE[t.kind] : 'none'}</dd>
         {t.kind === 'file-share' && t.dir && <><dt>Share</dt><dd className="mono">{t.dir}</dd></>}
-        {t.kind === 'network' && <><dt>Listening on</dt><dd className="mono">{t.listening ? `${t.listening.host}:${t.listening.port}` : '—'}</dd></>}
+        {t.kind === 'network' && <><dt>Listening on</dt><dd className="mono">{t.listening ? `${t.listening.proto === 'ws' ? 'ws://' : ''}${t.listening.host}:${t.listening.port}${t.listening.proto === 'ws' ? '/' : ''}` : '—'}</dd></>}
       </dl>
       {t.error && <p role="alert" className="error">{t.error.code}: {t.error.message}</p>}
       {state.diagnostics.outbox > 0 && (
@@ -99,9 +101,10 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
               <div className="row">
                 <label className="grow stack"><span>Listen host</span><input value={host} onChange={(e) => setHost(e.target.value)} placeholder="127.0.0.1" /></label>
                 <label className="stack"><span>Port</span><input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" placeholder="default" /></label>
+                <label className="stack"><span>Protocol</span><select value={proto} onChange={(e) => setProto(e.target.value as Proto)}><option value="tcp">TCP</option><option value="ws">WebSocket (for a tunnel)</option></select></label>
               </div>
             )}
-            {exposed && <p role="note" aria-label="Exposure warning" className="warning">Listening on {h} exposes an open port to the network; records travel unencrypted.</p>}
+            {exposed && <p role="note" aria-label="Exposure warning" className="warning">Listening on {h} exposes an open port to the network, and its traffic is plaintext. A tunnel (WebSocket) needs only loopback.</p>}
             <div className="row"><button type="submit" disabled={busy}>Save listener</button></div>
           </form>
           <h3>Connections</h3>
@@ -113,13 +116,14 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
             </ul>
           ) : <p className="muted">No connection yet.</p>}
           <form className="row" onSubmit={(e) => { e.preventDefault(); void run(async () => { await api.setNetwork({ listen: savedListen(), connections: [...saved, address.trim()] }); setAddress(''); }); }}>
-            <label className="grow stack"><span>Connect to</span><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="host:port of a peer's listener or a hub" /></label>
+            <label className="grow stack"><span>Connect to</span><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="host:port, ws://… or wss://… of a peer's listener or a hub" /></label>
             <button type="submit" disabled={busy || !address.trim()}>Add</button>
           </form>
           <ul role="note" aria-label="Network notes" className="muted">
             <li>A connection carries no identity: whoever proves a key at that address, a peer or a hub, becomes reachable.</li>
             <li>A hub reads every record it relays and sees who talks to whom; everyone on a hub sees every other client&apos;s name and when it is online.</li>
             <li>Contacts are dialed directly when a connection reaches them, else through the first hub that has them.</li>
+            <li>To reach this install through cloudflared or Tailscale Funnel: keep the listen host on loopback, choose WebSocket, and give others the tunnel&apos;s wss:// URL.</li>
           </ul>
         </>
       )}

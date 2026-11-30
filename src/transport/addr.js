@@ -8,7 +8,11 @@ export const TCP_LOOKUP_MS = 5000; // a host's DNS lookup when network settings 
 export const ADDRESS_MAX_CHARS = 256; // one configured connection address
 
 export const HOSTNAME_RE = new RegExp(WIRE.addr.HOSTNAME_RE); // wire/spec.json's: a hub judges hosts by the same rule
-export const PROTOS = WIRE.addr.PROTOS; // what a listener speaks: raw TCP or WebSocket (docs/transport.md → Listener)
+export const PROTOS = WIRE.addr.PROTOS; // what a listener speaks: raw TCP or WebSocket (docs/transport.md → The listener)
+
+// What a listen config (or a listener's `listening`) speaks. The canonical form leaves `proto` out for 'tcp' and
+// carries it for every other proto: read it only through here.
+export const listenProto = (listen) => listen.proto ?? 'tcp';
 export const isHost = (h) => typeof h === 'string' && (net.isIP(h) !== 0 || HOSTNAME_RE.test(h));
 
 // The unspecified addresses, compared as parsed addresses: `::0`, `0:0:0:0:0:0:0:0` and `::ffff:0.0.0.0` are `::`

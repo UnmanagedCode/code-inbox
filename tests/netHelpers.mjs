@@ -4,6 +4,7 @@ import { transportFactory } from '../server.js';
 import { createEngine } from '../src/engine.js';
 import { loadIdentity } from '../src/identity.js';
 import { createStore } from '../src/store.js';
+import { listenProto } from '../src/transport/addr.js';
 import { TCP_FRAME_MAX, createDecoder } from '../src/transport/frames.js';
 import { proofSigner } from '../src/transport/handshake.js';
 import { createNetworkEndpoint } from '../src/transport/network.js';
@@ -18,13 +19,13 @@ import { settle } from './tcpHelpers.mjs';
  * A whole engine in network mode with its own data dir. `listen` (default {port: 0}; null: no listener) and
  * `connections` (["host:port"]) are saved with setNetwork unless `configure` is false or the data dir's settings
  * already configure a transport (a restart reuses them). `endpoint` attaches the engine to a shared endpoint instead;
- * `limits`, `connect` or `createServer` build its own endpoint with them (else server.js's transportFactory, as in
+ * `limits`, `connect`, `tlsConnect` or `createServer` build its own endpoint with them (else server.js's transportFactory, as in
  * production). `schedule` and `now` reach the engine's outbox timer and the endpoint; `lookup` replaces DNS for
  * network settings; `wrapView(view)` lets a test spy on what the transport asks of the engine. `node.offered` keeps
  * every record the transport offers, `node.online` every peerOnline. With `name`, the name is set and announced.
  */
 export async function netNode(name, {
-  dataDir = tmpDir('code-inbox-net-'), listen = { port: 0 }, connections = [], endpoint, limits, connect, createServer, schedule, now, lookup,
+  dataDir = tmpDir('code-inbox-net-'), listen = { port: 0 }, connections = [], endpoint, limits, connect, tlsConnect, createServer, schedule, now, lookup,
   wrapView = (v) => v, configure = true,
 } = {}) {
   const store = createStore(dataDir, { log: silentLog });
@@ -32,10 +33,10 @@ export async function netNode(name, {
   const identity = await loadIdentity(dataDir);
   const cursors = { load: store.loadPullCursors, save: store.savePullCursors };
   const base = transportFactory({ identity, store, tcpSyncMs: 3_600_000, now, schedule, log: silentLog });
-  const custom = limits || connect || createServer;
+  const custom = limits || connect || tlsConnect || createServer;
   const own = (config) => createNetworkEndpoint({
     listen: config.listen, connections: config.connections, limits, syncMs: 3_600_000, log: silentLog,
-    ...(connect ? { connect } : {}), ...(createServer ? { createServer } : {}), ...(now ? { now } : {}), ...(schedule ? { schedule } : {}),
+    ...(connect ? { connect } : {}), ...(tlsConnect ? { tlsConnect } : {}), ...(createServer ? { createServer } : {}), ...(now ? { now } : {}), ...(schedule ? { schedule } : {}),
   });
   const node = { name, dataDir, fp: identity.fp, identity, store, transport: null, view: null, offered: [], online: [] };
   node.engine = createEngine({
@@ -63,8 +64,11 @@ export async function netNode(name, {
     if (node.engine.state().transport.configured) await node.engine.announce();
   }
   node.card = () => node.engine.state().transport.card;
-  // The bound listener as a connection address.
-  node.addr = () => `127.0.0.1:${node.transport.stats().listening.port}`;
+  // The bound listener as a connection address: host:port, or ws://…/ for a ws listener.
+  node.addr = () => {
+    const listening = node.transport.stats().listening;
+    return listenProto(listening) === 'ws' ? `ws://127.0.0.1:${listening.port}/` : `127.0.0.1:${listening.port}`;
+  };
   node.port = () => node.transport.stats().listening.port;
   // The status row of one connection (stats()), by address.
   node.status = (address) => node.transport.stats().connections.find((c) => c.address === address);

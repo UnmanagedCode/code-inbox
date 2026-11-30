@@ -1,6 +1,7 @@
 import net from 'node:net';
+import tls from 'node:tls';
 import { CodedError } from '../errors.js';
-import { ADDRESS_MAX_CHARS, TCP_LOOKUP_MS, formatHostPort, isHost, isWildcardHost, lookupAll, parseHostPort } from './addr.js';
+import { ADDRESS_MAX_CHARS, PROTOS, TCP_LOOKUP_MS, formatAddress, isHost, isWildcardHost, lookupAll, parseAddress } from './addr.js';
 import { connectionLink } from './connection.js';
 import { createEndpoint } from './endpoint.js';
 import { listenerLink } from './listener.js';
@@ -16,30 +17,36 @@ const refuse = (why) => { throw new CodedError('NETWORK_INVALID', why); };
 const given = (v) => v !== undefined && v !== null && v !== '';
 
 // Normalizes the network settings a human saves, or refuses NETWORK_INVALID. Pure.
-//   listen: null (no listener) or {host, port}: host an IP literal or hostname, default 127.0.0.1, a wildcard
-//           allowed; port 0–65535, default TCP_DEFAULT_PORT (0 = ephemeral). Absent = null.
-//   connections: at most CONNECTIONS_MAX `host:port` strings (port 1–65535, at most ADDRESS_MAX_CHARS, host not a
-//           wildcard literal), distinct once normalized (formatHostPort). Absent = [].
+//   listen: null (no listener) or {host, port, proto}: host an IP literal or hostname, default 127.0.0.1, a wildcard
+//           allowed; port 0–65535, default TCP_DEFAULT_PORT (0 = ephemeral); proto one of PROTOS, default 'tcp'.
+//           Normalized without `proto` when it is 'tcp' (read it with addr.js's listenProto). Absent = null.
+//   connections: at most CONNECTIONS_MAX addresses (parseAddress: `host:port`, `ws://…` or `wss://…`; host not a
+//           wildcard literal), at most ADDRESS_MAX_CHARS given and normalized (formatAddress), distinct once
+//           normalized. Absent = [].
 export function validateNetworkConfig(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) refuse('the network settings must be an object');
   const { listen: l, connections: c } = input;
   let listen = null;
   if (l !== undefined && l !== null) {
-    if (typeof l !== 'object' || Array.isArray(l)) refuse('listen must be null or an object {host, port}');
+    if (typeof l !== 'object' || Array.isArray(l)) refuse('listen must be null or an object {host, port, proto}');
     const host = given(l.host) ? l.host : '127.0.0.1';
     if (!isHost(host)) refuse('the listen host must be an IP address or a hostname');
     const port = given(l.port) ? l.port : TCP_DEFAULT_PORT;
     if (!Number.isSafeInteger(port) || port < 0 || port > 65535) refuse('the listen port must be an integer 0–65535');
-    listen = { host, port };
+    const proto = given(l.proto) ? l.proto : 'tcp';
+    if (!PROTOS.includes(proto)) refuse(`the listen proto must be ${PROTOS.join(' or ')}`);
+    listen = proto === 'tcp' ? { host, port } : { host, port, proto };
   }
   const list = c === undefined || c === null ? [] : c;
   if (!Array.isArray(list) || list.length > CONNECTIONS_MAX) refuse(`connections must be an array of at most ${CONNECTIONS_MAX} addresses`);
   const connections = list.map((a) => {
-    if (typeof a !== 'string' || a.length > ADDRESS_MAX_CHARS) refuse(`a connection must be a host:port string of at most ${ADDRESS_MAX_CHARS} characters`);
-    const hp = parseHostPort(a.trim());
-    if (!hp) refuse(`${JSON.stringify(a.slice(0, 80))} is not host:port with a port 1–65535`);
-    if (isWildcardHost(hp.host)) refuse(`${hp.host} is every interface, not an address to connect to`);
-    return formatHostPort(hp.host, hp.port);
+    if (typeof a !== 'string' || a.length > ADDRESS_MAX_CHARS) refuse(`a connection must be an address string of at most ${ADDRESS_MAX_CHARS} characters`);
+    const p = parseAddress(a.trim());
+    if (!p) refuse(`${JSON.stringify(a.slice(0, 80))} is not host:port, ws://host[:port][/path] or wss://host[:port][/path] with a port 1–65535`);
+    if (isWildcardHost(p.host)) refuse(`${p.host} is every interface, not an address to connect to`);
+    const address = formatAddress(p);
+    if (address.length > ADDRESS_MAX_CHARS) refuse(`${JSON.stringify(address.slice(0, 80))} is longer than ${ADDRESS_MAX_CHARS} characters`);
+    return address;
   });
   const dup = connections.find((a, i) => connections.indexOf(a) !== i);
   if (dup) refuse(`${dup} is listed twice`);
@@ -64,7 +71,7 @@ export async function resolveNetworkConfig(input, { lookup, lookupMs = TCP_LOOKU
   };
   if (cfg.listen) await resolve(cfg.listen.host, 'the listen host', true);
   await Promise.all(cfg.connections.map(async (a) => {
-    const { host } = parseHostPort(a);
+    const { host } = parseAddress(a);
     const addrs = await resolve(host, 'the connection host', mustResolve);
     const wild = addrs?.find((x) => isWildcardHost(x.address));
     if (wild) refuse(`the connection host ${host} resolves to ${wild.address}, every interface: name an address`);
@@ -74,13 +81,13 @@ export async function resolveNetworkConfig(input, { lookup, lookupMs = TCP_LOOKU
 
 /**
  * The endpoint for one network config: the listener (when `listen` is set) and one link per connection, in order.
- * `connect(opts)` opens a connection's socket (net.connect) and `createServer` builds the listener
- * (net.createServer); tests inject them. → {attach(binding), stats(), close()}.
+ * `connect(opts)` opens a connection's socket (net.connect), `tlsConnect(opts)` a `wss://` connection's (tls.connect)
+ * and `createServer` builds the listener (net.createServer); tests inject them. → {attach(binding), stats(), close()}.
  */
-export function createNetworkEndpoint({ listen = null, connections = [], connect = net.connect, createServer = net.createServer, ...opts }) {
+export function createNetworkEndpoint({ listen = null, connections = [], connect = net.connect, tlsConnect = tls.connect, createServer = net.createServer, ...opts }) {
   const makeLinks = (core) => [
-    ...(listen ? [listenerLink({ host: listen.host ?? '127.0.0.1', port: listen.port ?? TCP_DEFAULT_PORT, createServer })(core)] : []),
-    ...connections.map((address) => connectionLink({ address, connect })(core)),
+    ...(listen ? [listenerLink({ host: listen.host ?? '127.0.0.1', port: listen.port ?? TCP_DEFAULT_PORT, proto: listen.proto, createServer })(core)] : []),
+    ...connections.map((address) => connectionLink({ address, connect, tlsConnect })(core)),
   ];
   return createEndpoint({ ...opts, makeLinks });
 }

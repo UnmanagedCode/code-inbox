@@ -85,7 +85,7 @@ Layout and filename rules: [protocol.md → Routes and the share layout](protoco
 
 ## Network endpoint (`src/transport/network.js`, `endpoint.js`)
 
-Network mode is the endpoint core (`endpoint.js`) with **links**: an optional listener (`listener.js`) and one link per configured connection (`connection.js`). A connection is an address and nothing else: no name, fingerprint or pin. Whoever answers there is detected from its first `hello`: an endpoint (a peer's listener, directly or through a port forward or SSH tunnel) or a hub ([hub.md](hub.md)). Wire format, handshake and limits: [protocol.md → Endpoint wire format](protocol.md#endpoint-wire-format).
+Network mode is the endpoint core (`endpoint.js`) with **links**: an optional listener (`listener.js`) and one link per configured connection (`connection.js`). A connection is an address and nothing else: no name, fingerprint or pin. Whoever answers there is detected from its first `hello`: an endpoint (a peer's listener, directly or through a port forward, an SSH tunnel or an HTTP(S) tunnel over WebSocket) or a hub ([hub.md](hub.md)). Wire format, handshake and limits: [protocol.md → Endpoint wire format](protocol.md#endpoint-wire-format).
 
 | Concern | Answer |
 |---|---|
@@ -100,7 +100,7 @@ Network mode is the endpoint core (`endpoint.js`) with **links**: an optional li
 ### Core and links
 
 - `createEndpoint({makeLinks, limits, now, schedule, syncMs, log})` holds the bindings, sessions, the pool and duplicate rule, `peerOnline`, frame serving (`rec`, `pull`), the announce push, pulls and cursors, the maintain loop and the Transport object. `makeLinks(core)` → the listener (first, at most one), then one connection link per configured address, in configured order.
-- `createNetworkEndpoint({listen, connections, connect, createServer, limits, now, schedule, syncMs, log})` → `{attach(binding), stats(), close()}`; `connect` (net.connect) and `createServer` (net.createServer) are injectable (tests). `createNetwork(opts)` = one endpoint with one binding: what `server.js` builds for `{kind:'network'}`.
+- `createNetworkEndpoint({listen, connections, connect, tlsConnect, createServer, limits, now, schedule, syncMs, log})` → `{attach(binding), stats(), close()}`; `connect` (net.connect), `tlsConnect` (tls.connect, for `wss://` connections) and `createServer` (net.createServer) are injectable (tests). `createNetwork(opts)` = one endpoint with one binding: what `server.js` builds for `{kind:'network'}`.
 - `binding = {identity: proofSigner(identity), view, cursors: {load(), save(obj)}}`. The transport only ever holds `signProof` (handshake proofs), never a general `sign`.
 
   | Link hook | Listener (`listener.js`) | Connection (`connection.js`) |
@@ -121,7 +121,10 @@ Network mode is the endpoint core (`endpoint.js`) with **links**: an optional li
 ### The listener
 
 - Binds `listen.host` (default `127.0.0.1`; a wildcard is allowed: nothing is advertised) on `listen.port` (default `TCP_DEFAULT_PORT`; `0` = ephemeral). A bind failure fails the start: `LISTEN_FAILED`.
-- Every accepted socket is an `accept` session with `via: 'direct'`. A listener that fails after it is up is closed (its port freed) and forgotten; its sessions stay.
+- **`listen.proto`** is one of `PROTOS` (`wire/spec.json` → `addr`): `tcp` (the default: the raw framed stream) or `ws` (the same stream inside WebSocket: [protocol.md → WebSocket carriage](protocol.md#websocket-carriage)), for an HTTP(S) tunnel to front. A listener speaks one or the other, never both: the acceptor speaks first (its `hello`), so the two cannot be told apart on one port.
+  - **Canonical form:** the saved `listen` and `listening` leave `proto` out for `tcp` and carry `proto: 'ws'` for WebSocket (`validateNetworkConfig` drops a given `tcp`). Read it only through `listenProto(listen)` (`src/transport/addr.js`).
+  - A `ws` listener answers the upgrade (any path) before the session starts; a raw TCP dialer to it gets `400` at once and fails `CONNECTION_PROTOCOL`.
+- Every accepted socket is an `accept` session with `via: 'direct'`, WebSocket or not. The session caps are checked before the upgrade. A listener that fails after it is up is closed (its port freed) and forgotten; its sessions stay.
 - `listen: null` opens no port.
 
 ### Connections
@@ -129,7 +132,7 @@ Network mode is the endpoint core (`endpoint.js`) with **links**: an optional li
 Each attempt:
 
 1. **Precheck:** a connection whose kind is not known to be a hub needs a free session slot (`canDial()`); a hub link takes none.
-2. `connect({host, port})`, then **the greeting** (`greeting.js`): send this install's `hello` (kind `endpoint`) and read the far end's. Anything but a `hello` of `HELLO_VERSION` and a known kind fails the attempt `CONNECTION_PROTOCOL`; nothing within `TCP_HANDSHAKE_MS`, `CONNECTION_TIMEOUT`.
+2. **Open the byte pipe** by the address's form ([protocol.md → Addresses](protocol.md#addresses)): `host:port` → `connect({host, port})`; `ws://` → `connect({host, port})` under a WebSocket client (`ws.js`); `wss://` → `tlsConnect({host, port, servername, ALPNProtocols: ['http/1.1']})` under a WebSocket client (`servername` = the host unless it is an IP literal; the server is verified against Node's default CA store, with no option to skip it). Then **the greeting** (`greeting.js`): send this install's `hello` (kind `endpoint`) and read the far end's. Anything but a `hello` of `HELLO_VERSION` and a known kind fails the attempt `CONNECTION_PROTOCOL`; nothing within `TCP_HANDSHAKE_MS`, `CONNECTION_TIMEOUT`.
 3. **Peer mode** (the far end said `endpoint`): an untargeted `dial` session (`target: null`, `via: 'direct'`) on the greeted socket. It accepts whoever proves there, except this install's own identities (a connection to its own listener fails `CONNECTION_REFUSED`). Up once the session is ready.
 4. **Hub mode** (the far end said `hub`): a hub-link client (`hubConn.js`) registers every identity; up on `ok` ([hub.md → The hub mode of a connection](hub.md#the-hub-mode-of-a-connection)).
 
@@ -143,14 +146,14 @@ Each attempt:
 | `shutdown()` | nothing is armed |
 
 - Timers use the injected `schedule` and `now`. A connection's reconnects never depend on contacts: whoever is at the address becomes reachable, strangers and hubs included.
-- **Errors** on a connection's row (never a REST refusal: connecting is asynchronous): a socket code (`ECONNREFUSED`, `ENOTFOUND`, …), `CONNECTION_TIMEOUT`, `CONNECTION_PROTOCOL` (not a hello of the current `HELLO_VERSION`, a `bye` before it, or the handshake broke the protocol), `CONNECTION_REFUSED` (a `PROOF` refusal either way), `CONNECTION_LIMIT` (no session slot when the greeting ended), `CONNECTION_CLOSED` (the far end closed during the handshake), `HUB_REFUSED`, `HUB_DUPLICATE`.
+- **Errors** on a connection's row (never a REST refusal: connecting is asynchronous): a socket code (`ECONNREFUSED`, `ENOTFOUND`, a TLS code such as `CERT_HAS_EXPIRED`, …), `WS_UPGRADE` (a `ws://`/`wss://` connection whose far end did not answer a valid `101`: a raw TCP listener or hub, or a tunnel's `502` while its origin is down; the message names the status line), `WS_PROTOCOL` / `WS_LIMIT` (the WebSocket frames broke the carriage), `CONNECTION_TIMEOUT` (it also covers TLS and the upgrade), `CONNECTION_PROTOCOL` (not a hello of the current `HELLO_VERSION`, a `bye` before it, or the handshake broke the protocol), `CONNECTION_REFUSED` (a `PROOF` refusal either way), `CONNECTION_LIMIT` (no session slot when the greeting ended), `CONNECTION_CLOSED` (the far end closed during the handshake), `HUB_REFUSED`, `HUB_DUPLICATE`.
 - Two connections that reach the same hub register the same identities: the later registration wins and the other shows `HUB_DUPLICATE`.
 
 ### Pooling and duplicates
 
 - The pool maps each remote fingerprint to one ready session. Two endpoints share one session for all of their identities. Each session records `via` locally: `direct` (accepted on the listener, or a connection's peer dial) or `hub` (a hub stream, either way).
 - **Duplicate rule** (`keeps`): when a session becomes ready for a fingerprint that already has one, the session kept is the **direct** one if the two differ in route; otherwise the one whose dialer's smallest proven fingerprint sorts lowest; on a tie, the older. Only the losing session's dialer closes it (`bye DUPLICATE`).
-- Both ends agree without a further message: a port forward or an SSH tunnel is a TCP socket at both ends, and a hub stream is a hub stream at both ends, so both ends classify a session the same way.
+- Both ends agree without a further message: a port forward, an SSH tunnel or a WebSocket tunnel (a `ws`/`wss` connection to a `ws` listener) is `direct` at both ends, and a hub stream is a hub stream at both ends, so both ends classify a session the same way.
 - When a pooled session closes, the best remaining ready session proving that fingerprint (by the same rule) takes its place.
 - With a hub session up and the direct route back, the direct session wins and the hub session's dialer closes it: a contact moves back to direct.
 
@@ -212,6 +215,19 @@ The endpoint serves and fetches files over the file channel inside its sessions 
 - **Both ends must be online at once** (or the sender keeps the record in its outbox until the recipient reconnects), except a shared inbox's members, whose records the owner relays: a member only needs to reach the owner.
 - **A shared inbox depends on its owner.** The owner can withhold records (skip, delay, or serve some members and not others); it can never forge, alter or re-route one.
 - **Plaintext, loopback by default** (below).
+- **Through an HTTP(S) tunnel** ([Behind a tunnel](#behind-a-tunnel)): a file's throughput is bounded by `FILE_WINDOW_BYTES` per round trip; Cloudflare drops WebSockets when it restarts its servers (reconnect and resume recover); a quick tunnel's URL changes on every run, so the connection must be saved again; Funnel offers only ports 443, 8443 and 10000 and has bandwidth limits it does not publish; Cloudflare's service terms ask for a paid plan for "video and other large files"; neither vendor publishes a WebSocket idle timeout, message cap or connection duration (inner pings every `TCP_PING_MS` keep a session busy).
+
+### Behind a tunnel
+
+A tunnel that fronts HTTP(S) and passes WebSocket upgrades (cloudflared, Tailscale Funnel) can carry a listener: keep the listen host on loopback, set the listen proto to `ws`, run the tunnel to that port, and give others the tunnel's `wss://` URL. TLS comes from the tunnel; the listener itself speaks plain `ws`.
+
+| Tunnel | Command (listener on `127.0.0.1:47821`, proto `ws`) | Others connect to |
+|---|---|---|
+| cloudflared quick tunnel | `cloudflared tunnel --url http://localhost:47821` | `wss://<name>.trycloudflare.com/` (a new name every run; WebSocket over quick tunnels is not documented by Cloudflare) |
+| cloudflared named tunnel | an ingress rule to `http://localhost:47821` | `wss://<your hostname>/` |
+| Tailscale Funnel | `tailscale funnel 47821` (or `--https=8443` / `10000`; `--set-path /p` works: any path is accepted) | `wss://<node>.<tailnet>.ts.net[:8443\|:10000][/p]` |
+
+A hub goes behind a tunnel the same way ([hub.md → Behind a tunnel](hub.md#behind-a-tunnel)).
 
 ### Network security
 
@@ -226,7 +242,7 @@ The endpoint serves and fetches files over the file channel inside its sessions 
    - `stop()` synchronous under the lock.
 3. **Handshake.** Each side contributes a fresh 32-byte nonce per connection and both are signed, so a proof recorded on one connection fails on any other; a role label (`dial`, `accept`, `hub`) stops one kind of proof being presented as another; `PROOF_DOMAIN` differs from the record domain. The dialer proves first and the acceptor signs nothing before that proof verifies. The acceptor's proof is bound to the dialer's proven fingerprints. A targeted dial (a hub stream: `target` = the fp it means to reach) is bound to its target, and the dialer refuses an acceptor that does not prove it: a misrouting hub gets no session. A direct dial is untargeted (`target: null`, bound `''`): a connection names no fingerprint.
 4. **Still exposed:**
-   - **Plaintext:** anyone on the path reads every record (bodies, names, membership, proven fingerprints) and timing, and can drop or inject frames; an injected frame cannot forge a record, and drops are recovered by the outbox and pulls.
+   - **Plaintext:** a `host:port` or `ws://` connection, and any listener (`tcp` or `ws`), carries no encryption of its own; TLS exists only between a `wss://` dialer and the tunnel (or TLS front end) it reaches, and the tunnel itself sees the plaintext stream. Anyone on a plaintext path reads every record (bodies, names, membership, proven fingerprints) and timing, and can drop or inject frames; an injected frame cannot forge a record, and drops are recovered by the outbox and pulls.
    - **A listener reveals its fingerprints:** a direct dial is untargeted, so anyone who reaches a listener and proves any key gets the listener's accept proof: which fingerprints sit behind that address. That stranger is then a proven non-contact: it reads the public directory (`inbox-create` names and ids) and may push its announce and mailbox records to this install, as any reachable party can.
    - **A connection target can relay a session live** (a port forward does exactly that honestly): an on-path relay sees, drops or injects frames, and an injected `pull` reads whatever the far peer serves this install. It can never forge a record or a `from`.
    - **The owner of a shared inbox** can withhold its members' records: skip, delay, or serve some members and not others. It can never forge or alter one (every record is signature-verified, its id is the hash of its payload, and `inbox`, `signer` and `prev` are signed) nor re-route one (`sameRoute`, and `mayRelay` only for an inbox the writer owns here). A gap shows: a member's later message whose `prev` was withheld stays pending (`PREV_UNSEEN`, `diagnostics.pending`), and validity is prefix-closed, so nothing built on the gap becomes valid. The owner already controlled membership; relaying grants it no power over which messages are valid.

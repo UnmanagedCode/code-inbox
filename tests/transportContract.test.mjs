@@ -116,6 +116,11 @@ const IMPLEMENTATIONS = {
     makeTransport: networkTransport,
     configure: (engine, _shareDir, i, nodes) => engine.setNetwork(i === 0 ? { listen: { port: 0 } } : { listen: null, connections: [listenerOf(nodes[0])] }),
   }),
+  // The same over WebSocket: a ws listener dialed at a ws:// address.
+  'direct-ws': () => ({
+    makeTransport: networkTransport,
+    configure: (engine, _shareDir, i, nodes) => engine.setNetwork(i === 0 ? { listen: { port: 0, proto: 'ws' } } : { listen: null, connections: [`ws://${listenerOf(nodes[0])}/`] }),
+  }),
   hub: withHub((engine, _i, _nodes, hub) => engine.setNetwork({ listen: null, connections: [hub] })),
   mixed: withHub((engine, i, nodes, hub) => engine.setNetwork(i === 0 ? { listen: { port: 0 }, connections: [hub] } : { listen: null, connections: [listenerOf(nodes[0]), hub] })),
 };
@@ -285,7 +290,7 @@ test('memoryPush: an offline recipient gets the record from the outbox on peerOn
 // ---- files ----
 
 // Every implementation carries file bytes.
-const CARRIES_FILES = { fileShare: true, memoryPush: true, direct: true, hub: true, mixed: true };
+const CARRIES_FILES = { fileShare: true, memoryPush: true, direct: true, 'direct-ws': true, hub: true, mixed: true };
 
 const sha256Of = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 async function collect(iterable) {

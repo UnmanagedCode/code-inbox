@@ -57,9 +57,9 @@ export interface TransportView {
   kind: 'file-share' | 'network' | null;
   configured: boolean;
   dir: string | null;
-  // The saved listener (network mode), and where it is bound while it is up.
-  listen: { host: string; port: number } | null;
-  listening: { host: string; port: number } | null;
+  // The saved listener (network mode), and where it is bound while it is up. `proto` is absent for raw TCP.
+  listen: { host: string; port: number; proto?: 'ws' } | null;
+  listening: { host: string; port: number; proto?: 'ws' } | null;
   connections: ConnectionView[];
   card: string | null;
   error: Coded | null;
