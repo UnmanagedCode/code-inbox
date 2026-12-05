@@ -107,18 +107,19 @@ export function formatAddress({ proto, tls, host, port, path, auth = null }) {
   return `${tls ? 'wss' : 'ws'}://${userinfo}${port === DEFAULT_PORT[tls] ? h.slice(0, h.lastIndexOf(':')) : h}${path}`;
 }
 
-// A validated address as it may be shown: its one spelling with the password PASSWORD_MASK (unchanged without credentials).
+// Raw text a human typed, safe to echo in a refusal: everything up to the last '@' (the userinfo, wherever the '/' or
+// '?' that would end an authority fell) is replaced by `***@`, the scheme kept.
+export const maskInput = (s) => s.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^]*@/, '$1***@');
+
+// An address as it may be shown: its one spelling with the password PASSWORD_MASK (unchanged without credentials). One
+// that does not parse (a hand-edited settings.json) is masked as raw text (maskInput), never shown as it is.
 export function maskAddress(address) {
   const p = parseAddress(address);
-  return p ? formatAddress(p.auth ? { ...p, auth: { ...p.auth, password: PASSWORD_MASK } } : p) : address;
+  return p ? formatAddress(p.auth ? { ...p, auth: { ...p.auth, password: PASSWORD_MASK } } : p) : maskInput(String(address));
 }
 
 // What a connection dials, credentials aside: two addresses with one target key reach the same far end.
 export const targetKey = (p) => formatAddress({ ...p, auth: null });
-
-// Raw text a human typed, safe to echo in a refusal: everything up to the last '@' (the userinfo, wherever the '/' or
-// '?' that would end an authority fell) is replaced by `***@`, the scheme kept.
-export const maskInput = (s) => s.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^]*@/, '$1***@');
 
 const defaultLookup = (name) => dns.lookup(name, { all: true });
 

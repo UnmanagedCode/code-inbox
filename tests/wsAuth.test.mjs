@@ -162,13 +162,27 @@ test('refusal messages never carry a password', () => {
   const messages = [
     refusals(['ws://cc:secretpw@h.example:99999/']), // port out of range: unparseable
     refusals(['ws://cc:secretpw@h.example:80/é']), // a path that is not RFC 3986
+    refusals(['ws://cc:sec/ret@h.example/']), // a raw '/' in the password: the authority would end inside it
     refusals(['ws://cc:secretpw@0.0.0.0/']), // wildcard: names the host only
     refusals(['ws://cc:secretone@h.example/', 'ws://cc:secrettwo@H.example:80/']), // duplicate once credential-free
     refusals([`ws://cc:secretpw@${['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(47)].join('.')}`]), // 256 given, 257 normalized
   ];
-  for (const m of messages) assert.ok(!/secret(pw|one|two)/.test(m), m);
-  assert.match(messages[3], /listed twice/);
-  assert.match(messages[4], /longer than/);
+  for (const m of messages) assert.ok(!/sec|ret@/.test(m), m);
+  assert.match(messages[4], /listed twice/);
+  assert.match(messages[5], /longer than/);
+});
+
+// Invariant: no unparseable saved address reaches a surface raw. A settings.json edited by hand can hold one; the state
+// and the boot error show it masked (maskInput) and never carry the password.
+test('an unparseable saved address is shown masked in the state and the boot error', async (t) => {
+  const dataDir = tmpDir('code-inbox-net-');
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ transport: { kind: 'network', listen: null, connections: ['ws://u:secret@h.example:99999/', 'ws://u:sec/ret@h.example/'] } }));
+  const bob = await netNode('bob', { dataDir, configure: false });
+  closeAll(t, bob);
+  const state = bob.engine.state();
+  assert.deepEqual(state.transport.connections.length, 2);
+  assert.equal(state.transport.error?.code, 'NETWORK_INVALID');
+  assert.ok(!/secret|sec\/|ret@/.test(JSON.stringify(state)), JSON.stringify(state.transport));
 });
 
 // ---- saving a masked list ----
