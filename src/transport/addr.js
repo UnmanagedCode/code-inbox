@@ -136,7 +136,7 @@ const maskQuery = (q) => q.split('&').map((part) => {
 }).join('&');
 
 // Whether a parsed address shows a hidden secret: its password or any query value (or bare part) is SECRET_MASK.
-export const hidesSecret = (p) => p.auth?.password === SECRET_MASK || (p.query ?? '').split('&').some((part) => part === SECRET_MASK || part.endsWith(`=${SECRET_MASK}`));
+export const hidesSecret = (p) => p.auth?.password === SECRET_MASK || (p.query ?? '').split('&').some((part) => part.slice(part.indexOf('=') + 1) === SECRET_MASK);
 
 // An address as it may be shown: its one spelling with the password and every query value SECRET_MASK (unchanged
 // without either). One that does not parse (a hand-edited settings.json) is masked as raw text (maskInput), never shown

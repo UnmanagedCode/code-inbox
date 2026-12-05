@@ -48,7 +48,7 @@ export function validateNetworkConfig(input, { saved = [] } = {}) {
     if (!p) refuse(`${JSON.stringify(maskInput(a).slice(0, 80))} is not host:port, ws://[user:password@]host[:port][/path][?query] or wss://[user:password@]host[:port][/path][?query] with a port 1–65535`);
     if (hidesSecret(p)) {
       const masked = formatAddress(p);
-      const match = saved.find((s) => maskAddress(s) === masked);
+      const match = saved.find((s) => parseAddress(s) !== null && maskAddress(s) === masked); // an unreadable one masks to text that may parse
       if (!match) refuse(`${JSON.stringify(maskAddress(masked).slice(0, 80))} shows a saved connection's hidden password or query value, but no saved connection matches: give it in full`);
       p = parseAddress(match);
     }

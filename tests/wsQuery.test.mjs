@@ -215,3 +215,34 @@ test('re-saving the masked connection list keeps the saved token', async (t) => 
   await settle([alice, bob]);
   await waitFor(() => bob.status(maskAddress(full))?.state === 'up', 'still connected with the kept token');
 });
+
+// Invariant: only a value or bare part that is exactly `***` stands for a saved secret. A `***` after a later `=` or
+// inside a longer value is a real value, accepted as given with nothing saved.
+test('a query value that merely ends in *** is a real value, not a mask', () => {
+  for (const a of ['wss://h.example/?a=foo=***', 'wss://h.example/?a==***', 'wss://h.example/?a=***x']) {
+    assert.deepEqual(validateNetworkConfig({ connections: [a] }).connections, [a], a);
+  }
+  for (const a of ['wss://h.example/?a=***', 'wss://h.example/?***', 'wss://h.example/?a=1&b=***']) {
+    assert.throws(() => validateNetworkConfig({ connections: [a] }), { code: 'NETWORK_INVALID' }, a);
+  }
+});
+
+// Invariant: an unreadable saved address never matches a restore. A saved `wss://h.example/?q=1#f` is unparseable but
+// masks to the parseable `wss://h.example/?***`; saving that shown form is refused NETWORK_INVALID with a masked
+// message, never a crash, and the saved list is untouched.
+test('saving the masked form of an unreadable saved address is refused cleanly', async (t) => {
+  const dataDir = tmpDir('code-inbox-net-');
+  const bad = 'wss://h.example/?q=1#f';
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ transport: { kind: 'network', listen: null, connections: [bad] } }));
+  const bob = await netNode('bob', { dataDir, configure: false });
+  closeAll(t, bob);
+  const shown = bob.engine.state().transport.connections.map((c) => c.address);
+  assert.deepEqual(shown, ['wss://h.example/?***']);
+  await assert.rejects(() => bob.engine.setNetwork({ listen: null, connections: shown }), (err) => {
+    assert.equal(err.code, 'NETWORK_INVALID');
+    assert.ok(!/q=1/.test(err.message), err.message);
+    return true;
+  });
+  assert.ok(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8').includes(bad), 'a refused save changes nothing');
+  assert.throws(() => validateNetworkConfig({ connections: shown }, { saved: [bad] }), { code: 'NETWORK_INVALID' });
+});
