@@ -31,7 +31,7 @@ Details of every flow: [docs/features.md](docs/features.md).
 2. Run `npm install` in the plugin's checkout. This also builds the UI (`prepare`).
 3. Open **Code Inbox** in cc's navigation.
 4. Set a **name** and pick a **transport**: the absolute path of a **share directory**, or **Network**: an optional listener (a host, a port and a protocol, TCP or WebSocket; loopback by default) plus any number of **connections** (`host:port`, `ws://…` or `wss://…` of another install's listener or of a hub: [Run the hub](#run-the-hub)). Then press **Announce**.
-   - Behind cloudflared or Tailscale Funnel: keep the listener on loopback, choose WebSocket, and give others the tunnel's `wss://` URL ([docs/transport.md → Behind a tunnel](docs/transport.md#behind-a-tunnel)).
+   - Behind cloudflared or Tailscale Funnel: keep the listener on loopback, choose WebSocket, and give others the tunnel's `wss://` URL; behind a code-hub share that URL carries its credentials, `wss://user:password@host/` ([docs/transport.md → Behind a tunnel](docs/transport.md#behind-a-tunnel)).
    - In network mode everyone you are connected to, or who shares a hub with you, appears in the **Directory** and can be invited. A **contact card** (Contacts panel → Copy) says who you are, not where: importing one makes that identity a contact.
 5. Under **Operators**, add an operator, then set the **default operator** and/or route inboxes to it with the select on each row of the Inboxes panel. If notifications should keep working after cc restarts, turn on Auto-start for `code-inbox` in cc's Settings → Plugins: the plugin does not change it.
 

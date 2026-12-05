@@ -97,6 +97,27 @@ test('writes before the upgrade arrive in order once it completes', async (t) =>
   await waitFor(() => atServer.bytes.toString() === 'one,two,three' && atClient.bytes.toString() === 'hello from the server', 'both directions');
 });
 
+// Invariant: with `auth`, the upgrade request carries exactly one `Authorization: Basic` line whose value is the base64
+// of the UTF-8 "user:password" (a colon in the password and non-ASCII characters intact); without `auth`, none.
+test('wsClient sends one Basic Authorization header only when given credentials', async (t) => {
+  const srv = await server(t, { raw: true });
+  const heads = [];
+  for (const auth of [{ user: 'cc', password: 'p@:\u20ac' }, undefined]) {
+    const raw = net.connect({ host: '127.0.0.1', port: srv.port });
+    t.after(() => raw.destroy());
+    const ws = wsClient({ socket: raw, host: '127.0.0.1', port: srv.port, auth });
+    ws.on('error', () => {});
+    const s = await srv.accepted();
+    const seen = rawFrames(s, 'server');
+    await waitFor(() => seen.head !== null, 'the upgrade request');
+    heads.push(seen.head.split('\r\n'));
+  }
+  const lines = heads[0].filter((l) => /^authorization:/i.test(l));
+  assert.equal(lines.length, 1);
+  assert.equal(Buffer.from(lines[0].replace(/^Authorization: Basic /, ''), 'base64').toString('utf8'), 'cc:p@:\u20ac');
+  assert.equal(heads[1].filter((l) => /^authorization:/i.test(l)).length, 0);
+});
+
 // Invariant: a write larger than WS_PAYLOAD_MAX is split into several frames and arrives byte-exact, both ways.
 test('a write over WS_PAYLOAD_MAX arrives intact as several frames', async (t) => {
   const srv = await server(t);

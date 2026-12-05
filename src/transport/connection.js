@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { parseAddress } from './addr.js';
+import { maskAddress, parseAddress } from './addr.js';
 import { greet } from './greeting.js';
 import { createHubConn } from './hubConn.js';
 import { createHubSide } from './hubLink.js';
@@ -29,21 +29,24 @@ function sessionError(end) {
 // The byte pipe to `target` (a parseAddress result): a TCP socket, or WebSocket over TCP (ws://) or TLS (wss://:
 // verified against the default CA store, SNI unless an IP literal, ALPN http/1.1 so a front end never offers h2).
 function open(target, { connect, tlsConnect }) {
-  const { proto, tls, host, port, path } = target;
+  const { proto, tls, host, port, path, auth } = target;
   if (proto === 'tcp') return connect({ host, port });
   const socket = tls ? tlsConnect({ host, port, ...(net.isIP(host) ? {} : { servername: host }), ALPNProtocols: ['http/1.1'] }) : connect({ host, port });
-  return wsClient({ socket, host, port, path, tls });
+  return wsClient({ socket, host, port, path, tls, auth });
 }
 
 /**
  * → (core) => Link. `connect({host, port})` opens a TCP socket (net.connect unless injected); `tlsConnect` a wss://
  * connection's TLS socket (tls.connect unless injected).
+ * The link's `address` (status(), endpoint presence and sessions) is the masked form (addr.js maskAddress): the password
+ * stays in this closure and the upgrade request.
  * status() → {address, kind: 'peer'|'hub'|null, state, remote: [fp], error: {code, message}|null}; state is
  * 'connecting' (an attempt in progress), 'up', 'waiting' (a reconnect timer), 'idle' (peer mode: another direct
  * session serves everyone it reached) or 'stopped' (hub mode: replaced by a duplicate registration).
  */
 export function connectionLink({ address, connect, tlsConnect }) {
   const target = parseAddress(address);
+  const shown = maskAddress(address);
   return (core) => {
     const { lim, now, schedule } = core;
     // Each session caps its own unflushed bytes (HubStream.writableLength); a hub link holds at most all of them.
@@ -189,7 +192,7 @@ export function connectionLink({ address, connect, tlsConnect }) {
     const upHub = () => (kind === 'hub' && current?.side && state === 'up' ? current.side : null);
 
     Object.assign(link, {
-      address,
+      address: shown,
       // Connects unless a hub link is already up or registering with exactly these identities. Resolves at once:
       // the far end may be down.
       async open() {
@@ -225,7 +228,7 @@ export function connectionLink({ address, connect, tlsConnect }) {
         const fps = kind === 'hub'
           ? (current?.side ? core.readySessions().filter((s) => s.link === link).flatMap((s) => s.remote) : [])
           : (state === 'up' || state === 'idle' ? remote : []);
-        return { address, kind, state, remote: [...new Set(fps)], error };
+        return { address: shown, kind, state, remote: [...new Set(fps)], error };
       },
     });
     return link;

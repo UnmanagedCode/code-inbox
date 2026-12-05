@@ -43,38 +43,83 @@ export function parseHostPort(s) {
 }
 
 const DEFAULT_PORT = { false: 80, true: 443 }; // ws, wss
-const URL_RE = /^(wss?):\/\/(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/.*)?$/i;
+const URL_RE = /^(wss?):\/\/(?:([^@/?#\s]*)@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/.*)?$/i;
 const PATH_RE = /^\/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$/; // RFC 3986 path characters only
+const USERINFO_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*$/; // RFC 3986 userinfo characters only
+const CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
+export const PASSWORD_MASK = '***'; // what an address shows in place of its password
+
+// {user, password} (percent-decoded) of a raw userinfo `user:password`, or null. The split is at the first ':' (RFC 7617:
+// a Basic user has none), so the password may hold ':'. Refused: no ':', an empty part, a decoded ':' in the user, a
+// decoded control character, an escape that is not UTF-8.
+function parseUserinfo(raw) {
+  const at = raw.indexOf(':');
+  if (at < 0 || !USERINFO_RE.test(raw)) return null;
+  let user;
+  let password;
+  try {
+    user = decodeURIComponent(raw.slice(0, at));
+    password = decodeURIComponent(raw.slice(at + 1));
+  } catch {
+    return null;
+  }
+  if (!user || !password || user.includes(':') || CONTROL_RE.test(user) || CONTROL_RE.test(password)) return null;
+  return { user, password };
+}
+
+// One part of a userinfo in its one spelling: ASCII `keep` characters as they are, every other UTF-8 byte as uppercase %XX.
+const encodePart = (s, keep) => [...Buffer.from(s, 'utf8')].map((b) => (b < 0x80 && keep.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, '0')}`)).join('');
+const encodeUser = (s) => encodePart(s, /[A-Za-z0-9\-._~!$&'()*+,;=]/);
+const encodePassword = (s) => encodePart(s, /[A-Za-z0-9\-._~!$&'()*+,;=:]/);
 
 /**
- * A connection address (docs/transport.md → Connections) → {proto, tls, host, port, path}, or null:
- *   `host:port`                  → proto 'tcp' (parseHostPort; path null)
- *   `ws://host[:port][/path]`    → proto 'ws', tls false, port default 80
- *   `wss://host[:port][/path]`   → proto 'ws', tls true, port default 443
- * The host follows parseHostPort's rules; the path is '/' when absent. Refused: any other scheme, userinfo, a query,
- * a fragment, an empty host, a port outside 1–65535.
+ * A connection address (docs/transport.md → Connections) → {proto, tls, host, port, path, auth}, or null:
+ *   `host:port`                          → proto 'tcp' (parseHostPort; path null)
+ *   `ws://[user:password@]host[:port][/path]`  → proto 'ws', tls false, port default 80
+ *   `wss://[user:password@]host[:port][/path]` → proto 'ws', tls true, port default 443
+ * The host follows parseHostPort's rules; the path is '/' when absent. `auth` is {user, password} (percent-decoded; see
+ * parseUserinfo for what is refused) for an address with credentials, else null (always null for tcp). Refused: any
+ * other scheme, userinfo on `host:port`, a query, a fragment, an empty host, a port outside 1–65535.
  */
 export function parseAddress(s) {
   if (typeof s !== 'string') return null;
   const m = URL_RE.exec(s);
   if (!m) {
     const hp = parseHostPort(s);
-    return hp && { proto: 'tcp', tls: false, host: hp.host, port: hp.port, path: null };
+    return hp && { proto: 'tcp', tls: false, host: hp.host, port: hp.port, path: null, auth: null };
   }
   const tls = m[1].toLowerCase() === 'wss';
-  const path = m[4] ?? '/';
+  const path = m[5] ?? '/';
   if (!PATH_RE.test(path)) return null;
-  const hp = parseHostPort(`${m[2]}:${m[3] ?? DEFAULT_PORT[tls]}`);
-  return hp && { proto: 'ws', tls, host: hp.host, port: hp.port, path };
+  const auth = m[2] === undefined ? null : parseUserinfo(m[2]);
+  if (m[2] !== undefined && !auth) return null;
+  const hp = parseHostPort(`${m[3]}:${m[4] ?? DEFAULT_PORT[tls]}`);
+  return hp && { proto: 'ws', tls, host: hp.host, port: hp.port, path, auth };
 }
 
-// The one spelling of a parsed address: `host:port` (formatHostPort), or a lowercased ws:// / wss:// with the port
-// only when it is not the scheme's default and the path as given.
-export function formatAddress({ proto, tls, host, port, path }) {
+// The one spelling of a parsed address: `host:port` (formatHostPort), or a lowercased ws:// / wss:// with the userinfo
+// re-encoded, the port only when it is not the scheme's default and the path as given.
+export function formatAddress({ proto, tls, host, port, path, auth = null }) {
   if (proto === 'tcp') return formatHostPort(host, port);
   const h = formatHostPort(host, port);
-  return `${tls ? 'wss' : 'ws'}://${port === DEFAULT_PORT[tls] ? h.slice(0, h.lastIndexOf(':')) : h}${path}`;
+  const userinfo = auth ? `${encodeUser(auth.user)}:${encodePassword(auth.password)}@` : '';
+  return `${tls ? 'wss' : 'ws'}://${userinfo}${port === DEFAULT_PORT[tls] ? h.slice(0, h.lastIndexOf(':')) : h}${path}`;
 }
+
+// Raw text a human typed, safe to echo in a refusal: everything up to the last '@' (the userinfo, wherever the '/' or
+// '?' that would end an authority fell) is replaced by `***@`, the scheme kept.
+export const maskInput = (s) => s.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^]*@/, '$1***@');
+
+// An address as it may be shown: its one spelling with the password PASSWORD_MASK (unchanged without credentials). One
+// that does not parse (a hand-edited settings.json) is masked as raw text (maskInput), never shown as it is.
+export function maskAddress(address) {
+  const p = parseAddress(address);
+  return p ? formatAddress(p.auth ? { ...p, auth: { ...p.auth, password: PASSWORD_MASK } } : p) : maskInput(String(address));
+}
+
+// What a connection dials, credentials aside: two addresses with one target key reach the same far end.
+export const targetKey = (p) => formatAddress({ ...p, auth: null });
 
 const defaultLookup = (name) => dns.lookup(name, { all: true });
 

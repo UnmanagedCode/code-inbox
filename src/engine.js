@@ -13,6 +13,7 @@ import {
 } from './state.js';
 import { assertTransport, isRoute, routeKey, sameRoute } from './transport/index.js';
 import { checkStoredShareDir, ensureShareRoot, validateShareDir } from './transport/fileShare.js';
+import { maskAddress } from './transport/addr.js';
 import { resolveNetworkConfig } from './transport/network.js';
 
 export const RECENT_REJECTS = 20;
@@ -659,7 +660,7 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
       listening: stats?.listening ?? null,
       // Each configured connection's state, for display only; the saved list while no transport runs.
       connections: stats ? stats.connections.map(connectionView(ids))
-        : (network?.connections ?? []).map((address) => ({ address, kind: null, state: 'connecting', peers: [], error: null })),
+        : (network?.connections ?? []).map((address) => ({ address: maskAddress(address), kind: null, state: 'connecting', peers: [], error: null })),
       card: bytes ? encodeCard(bytes) : null,
       error: transportError,
       // The latest send failure still holding writes in the outbox (SHARE_UNAVAILABLE: the share is not mounted).
@@ -852,12 +853,14 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
       });
     },
 
-    // Saves the whole network config and rebuilds the transport. Refused NETWORK_INVALID (resolveNetworkConfig,
+    // Saves the whole network config and rebuilds the transport; the reply shows connection addresses masked (an entry
+    // with the masked password keeps the saved connection's: validateNetworkConfig). Refused NETWORK_INVALID (resolveNetworkConfig,
     // which must resolve every host on a save) or LISTEN_FAILED (the listen port is taken or not allowed): then no
     // transport is configured until a human saves settings that listen. Hosts are resolved before the engine lock is
     // taken: a slow DNS answer blocks no other action.
     async setNetwork(input) {
-      const cfg = await resolveNetworkConfig(input, { lookup, mustResolve: true });
+      const saved = settings.transport?.kind === 'network' ? settings.transport.connections : [];
+      const cfg = await resolveNetworkConfig(input, { lookup, mustResolve: true, saved });
       return locked(async () => {
         settings = { ...settings, transport: { kind: 'network', ...cfg } };
         await store.saveSettings(settings);
@@ -866,7 +869,7 @@ export function createEngine({ store, identity, makeTransport, now = Date.now, s
         // outbox.
         await reconcileOwed();
         await flushOutbox();
-        return { ...cfg, listening: transport.stats().listening };
+        return { ...cfg, connections: cfg.connections.map(maskAddress), listening: transport.stats().listening };
       });
     },
 

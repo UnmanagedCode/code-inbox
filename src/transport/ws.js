@@ -478,11 +478,13 @@ export class WsSocket extends EventEmitter {
 const hostHeader = (host, port, tls) => `${net.isIPv6(host) ? `[${host}]` : host}${port === (tls ? 443 : 80) ? '' : `:${port}`}`;
 
 // The client end on `socket` (net.connect or tls.connect, not yet connected is fine): sends the upgrade request at
-// once; writes wait for the 101.
-export function wsClient({ socket, host, port, path = '/', tls = false }) {
+// once; writes wait for the 101. `auth` {user, password} adds `Authorization: Basic` (RFC 7617, UTF-8) for a front end
+// that asks for it.
+export function wsClient({ socket, host, port, path = '/', tls = false, auth = null }) {
   const key = crypto.randomBytes(16).toString('base64');
   const ws = new WsSocket(socket, 'client', { key });
-  socket.write(`GET ${path} HTTP/1.1\r\nHost: ${hostHeader(host, port, tls)}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`, 'latin1');
+  const authorization = auth ? `Authorization: Basic ${Buffer.from(`${auth.user}:${auth.password}`, 'utf8').toString('base64')}\r\n` : '';
+  socket.write(`GET ${path} HTTP/1.1\r\nHost: ${hostHeader(host, port, tls)}\r\n${authorization}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`, 'latin1');
   return ws;
 }
 
