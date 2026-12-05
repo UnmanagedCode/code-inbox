@@ -1,5 +1,5 @@
 {
- "description": "WebSocket carriage vectors (RFC 6455) shared by every hub implementation; hubs run the server-side rows only (accept, request, decode role server, encode and close role server), the Node endpoint runs every row. accept: Sec-WebSocket-Accept of a key. request: a client upgrade head (`head` text, or `hex` bytes) is accepted (ok, path) or refused with an HTTP status (400 or 426). response (client side): the server answer to a request sent with `key` is accepted (ok) or fails WS_UPGRADE. decode: `input` parts (hex, or {fill: hex pattern, len}) arriving at `role`, pushed whole and split once at each of `splits`, yield `out` ({op: data, hex | fill+len}, {op: ping, hex}, {op: pong}, {op: close, code}) and then `error` (WS_PROTOCOL or WS_LIMIT) with the close code it answers with. encode: one write of `payload` from `role` becomes `frames` (each a list of hex parts or fills), a client frame masked with the next of `maskKeys`. close: the close frame a role sends.",
+ "description": "WebSocket carriage vectors (RFC 6455) shared by every hub implementation; hubs run the server-side rows only (accept, request, decode role server, encode and close role server), the Node endpoint runs every row. accept: Sec-WebSocket-Accept of a key. request: a client upgrade head (`head` text, or `hex` bytes; an Authorization header is ignored) is accepted (ok, path) or refused with an HTTP status (400 or 426). response (client side): the server answer to a request sent with `key` is accepted (ok) or fails WS_UPGRADE. decode: `input` parts (hex, or {fill: hex pattern, len}) arriving at `role`, pushed whole and split once at each of `splits`, yield `out` ({op: data, hex | fill+len}, {op: ping, hex}, {op: pong}, {op: close, code}) and then `error` (WS_PROTOCOL or WS_LIMIT) with the close code it answers with. encode: one write of `payload` from `role` becomes `frames` (each a list of hex parts or fills), a client frame masked with the next of `maskKeys`. close: the close frame a role sends.",
  "accept": [
   {
    "key": "dGhlIHNhbXBsZSBub25jZQ==",
@@ -30,6 +30,12 @@
    "head": "GET /inbox/x?y=1 HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
    "ok": true,
    "path": "/inbox/x?y=1"
+  },
+  {
+   "name": "an Authorization header is ignored",
+   "head": "GET /inbox HTTP/1.1\r\nHost: example.com\r\nAuthorization: Basic Y2M6cEBzcw==\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+   "ok": true,
+   "path": "/inbox"
   },
   {
    "name": "header names in any case",
@@ -187,6 +193,12 @@
    "name": "a 502 from a tunnel whose origin is down",
    "key": "dGhlIHNhbXBsZSBub25jZQ==",
    "head": "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n",
+   "ok": false
+  },
+  {
+   "name": "a 401 from an auth proxy",
+   "key": "dGhlIHNhbXBsZSBub25jZQ==",
+   "head": "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"hub\"\r\nContent-Length: 0\r\n\r\n",
    "ok": false
   },
   {

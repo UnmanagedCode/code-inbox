@@ -191,12 +191,13 @@ test('the address vectors', () => {
 });
 
 // Invariant (dial side, the Node endpoint only): a connection address is host:port, ws:// or wss://, parsed into its
-// parts or refused, and every accepted address has one normalized spelling, so one target is never listed twice.
+// parts (credentials percent-decoded into `auth`, null without) or refused, and every accepted address has one
+// normalized spelling, credentials included, so one target is never listed twice.
 test('the parseAddress vectors', () => {
   for (const c of vector('addr').parseAddress) {
     const a = parseAddress(c.input);
     if (!c.ok) { assert.equal(a, null, JSON.stringify(c.input)); continue; }
-    assert.deepEqual({ address: formatAddress(a), ...a }, { address: c.address, proto: c.proto, tls: c.tls, host: c.host, port: c.port, path: c.path }, JSON.stringify(c.input));
+    assert.deepEqual({ address: formatAddress(a), ...a }, { address: c.address, proto: c.proto, tls: c.tls, host: c.host, port: c.port, path: c.path, auth: c.auth ?? null }, JSON.stringify(c.input));
     assert.deepEqual(parseAddress(c.address), { ...a, host: parseAddress(c.address).host }, `${c.address} parses back`);
   }
 });

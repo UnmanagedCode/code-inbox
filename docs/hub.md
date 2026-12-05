@@ -35,6 +35,8 @@ A hub run with `--proto ws` on loopback can sit behind any tunnel that fronts HT
 | cloudflared | `make hub HUB_PROTO=ws` (or `make hub-py HUB_PROTO=ws`), then `cloudflared tunnel --url http://localhost:<HUB_DEFAULT_PORT>` | `wss://<name>.trycloudflare.com/` (a quick tunnel's name changes every run) or a named tunnel's hostname |
 | Tailscale Funnel | `make hub HUB_PROTO=ws`, then `tailscale funnel <port>` (or `--https=8443` / `10000`) | `wss://<node>.<tailnet>.ts.net[:8443\|:10000]/` |
 
+A hub behind a code-hub share (an auth proxy in front) takes the same credential URL as a listener: `wss://<user>:<password>@<host>[:port]/` ([transport.md → Behind a tunnel](transport.md#behind-a-tunnel)); the hub itself checks no credentials.
+
 The tunnels' own limits (restarts, unpublished timeouts and bandwidth, Cloudflare's large-file terms): [transport.md → Known limitations](transport.md#known-limitations).
 
 ### Limits (`wire/spec.json`)
