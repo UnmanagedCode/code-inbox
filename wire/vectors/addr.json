@@ -1,5 +1,5 @@
 {
- "description": "Address vectors. isHost, isLoopbackHost and validateHubListen are shared by every hub implementation; parseAddress is dial-side and run by the Node endpoint only (hubs never dial). isHost: a string is an IP address or a hostname. isLoopbackHost: reachable from this machine only (localhost, 127.0.0.0/8, ::1, and their IPv4-mapped forms), judged on parsed addresses. validateHubListen: {host, port, proto} is accepted as given (ok: true) or refused HUB_INVALID (ok: false); a port that is not a JSON integer 0-65535 is refused, and proto must be one of addr.PROTOS exactly (a missing proto is refused). parseAddress: a connection address `input` is refused (ok: false) or parsed (ok: true) into {proto, tls, host (unbracketed), port, path}, and `address` is its one normalized spelling (formatAddress): host:port as before, or ws:// / wss:// with a lowercased scheme and host, the port only when it is not the scheme's default (80 / 443), the path as given ('/' when absent). Credentials: `ws[s]://user:password@host…` carries `auth` {user, password} (percent-decoded; null when absent, and on every host:port address); the userinfo is spelled once (every byte outside unreserved and sub-delims, plus ':' in the password, as uppercase %XX). Refused: no ':', an empty user or password, a decoded user containing ':', a decoded control character, an invalid UTF-8 escape, a second '@', a raw '/', '?', '#' or space, any non-ASCII character, and userinfo on host:port.",
+ "description": "Address vectors. isHost, isLoopbackHost and validateHubListen are shared by every hub implementation; parseAddress is dial-side and run by the Node endpoint only (hubs never dial). isHost: a string is an IP address or a hostname. isLoopbackHost: reachable from this machine only (localhost, 127.0.0.0/8, ::1, and their IPv4-mapped forms), judged on parsed addresses. validateHubListen: {host, port, proto} is accepted as given (ok: true) or refused HUB_INVALID (ok: false); a port that is not a JSON integer 0-65535 is refused, and proto must be one of addr.PROTOS exactly (a missing proto is refused). parseAddress: a connection address `input` is refused (ok: false) or parsed (ok: true) into {proto, tls, host (unbracketed), port, path}, and `address` is its one normalized spelling (formatAddress): host:port as before, or ws:// / wss:// with a lowercased scheme and host, the port only when it is not the scheme's default (80 / 443), the path as given ('/' when absent), the query as given. Query: `ws[s]://host[/path]?query` carries `query` (the raw text after '?', percent-escapes and case kept; null when absent, and on every host:port address); without a path the resource is '/', so `wss://host?q` is spelled `wss://host/?q`. The query is one or more RFC 3986 query characters (unreserved, sub-delims, ':', '@', '/', '?', valid %XX). Refused: an empty query (`?` alone), a fragment (with or without a query), a space, a non-ASCII character, '[', ']', '#' or a bad % escape in the query, and a query on host:port. Credentials: `ws[s]://user:password@host…` carries `auth` {user, password} (percent-decoded; null when absent, and on every host:port address); the userinfo is spelled once (every byte outside unreserved and sub-delims, plus ':' in the password, as uppercase %XX). Refused: no ':', an empty user or password, a decoded user containing ':', a decoded control character, an invalid UTF-8 escape, a second '@', a raw '/', '?', '#' or space, any non-ASCII character, and userinfo on host:port.",
  "isHost": [
   {
    "host": "127.0.0.1",
@@ -488,7 +488,8 @@
    "tls": false,
    "host": "127.0.0.1",
    "port": 47821,
-   "path": null
+   "path": null,
+   "query": null
   },
   {
    "input": "Example.COM:9000",
@@ -498,7 +499,8 @@
    "tls": false,
    "host": "Example.COM",
    "port": 9000,
-   "path": null
+   "path": null,
+   "query": null
   },
   {
    "input": "[::1]:9000",
@@ -508,7 +510,8 @@
    "tls": false,
    "host": "::1",
    "port": 9000,
-   "path": null
+   "path": null,
+   "query": null
   },
   {
    "input": "ws://127.0.0.1:47821",
@@ -518,7 +521,8 @@
    "tls": false,
    "host": "127.0.0.1",
    "port": 47821,
-   "path": "/"
+   "path": "/",
+   "query": null
   },
   {
    "input": "ws://127.0.0.1:47821/any/path",
@@ -528,7 +532,8 @@
    "tls": false,
    "host": "127.0.0.1",
    "port": 47821,
-   "path": "/any/path"
+   "path": "/any/path",
+   "query": null
   },
   {
    "input": "ws://example.com",
@@ -538,7 +543,8 @@
    "tls": false,
    "host": "example.com",
    "port": 80,
-   "path": "/"
+   "path": "/",
+   "query": null
   },
   {
    "input": "ws://example.com:80/",
@@ -548,7 +554,8 @@
    "tls": false,
    "host": "example.com",
    "port": 80,
-   "path": "/"
+   "path": "/",
+   "query": null
   },
   {
    "input": "wss://foo.trycloudflare.com",
@@ -558,7 +565,8 @@
    "tls": true,
    "host": "foo.trycloudflare.com",
    "port": 443,
-   "path": "/"
+   "path": "/",
+   "query": null
   },
   {
    "input": "WSS://Foo.trycloudflare.com:443",
@@ -568,7 +576,8 @@
    "tls": true,
    "host": "Foo.trycloudflare.com",
    "port": 443,
-   "path": "/"
+   "path": "/",
+   "query": null
   },
   {
    "input": "wss://node.tailnet.ts.net:8443/inbox",
@@ -578,7 +587,8 @@
    "tls": true,
    "host": "node.tailnet.ts.net",
    "port": 8443,
-   "path": "/inbox"
+   "path": "/inbox",
+   "query": null
   },
   {
    "input": "wss://h.example:80/",
@@ -588,7 +598,8 @@
    "tls": true,
    "host": "h.example",
    "port": 80,
-   "path": "/"
+   "path": "/",
+   "query": null
   },
   {
    "input": "ws://[::1]:9000/",
@@ -598,7 +609,8 @@
    "tls": false,
    "host": "::1",
    "port": 9000,
-   "path": "/"
+   "path": "/",
+   "query": null
   },
   {
    "input": "ws://[2001:DB8::1]/x",
@@ -608,7 +620,8 @@
    "tls": false,
    "host": "2001:DB8::1",
    "port": 80,
-   "path": "/x"
+   "path": "/x",
+   "query": null
   },
   {
    "input": "wss://h.example/A%2Fb~c:@!$&'()*+,;=-._",
@@ -618,7 +631,8 @@
    "tls": true,
    "host": "h.example",
    "port": 443,
-   "path": "/A%2Fb~c:@!$&'()*+,;=-._"
+   "path": "/A%2Fb~c:@!$&'()*+,;=-._",
+   "query": null
   },
   {
    "input": "wss://cc:pw@node.tailnet.ts.net:8443/",
@@ -632,7 +646,8 @@
    "auth": {
     "user": "cc",
     "password": "pw"
-   }
+   },
+   "query": null
   },
   {
    "input": "ws://user:pw@h.example/",
@@ -646,7 +661,8 @@
    "auth": {
     "user": "user",
     "password": "pw"
-   }
+   },
+   "query": null
   },
   {
    "input": "ws://c%63:p%40%3a%E2%82%AC@h.example/",
@@ -660,7 +676,8 @@
    "auth": {
     "user": "cc",
     "password": "p@:€"
-   }
+   },
+   "query": null
   },
   {
    "input": "ws://u:a:b@h.example/",
@@ -674,7 +691,8 @@
    "auth": {
     "user": "u",
     "password": "a:b"
-   }
+   },
+   "query": null
   },
   {
    "input": "ws://u:p%e2%82%ac@h.example/",
@@ -688,7 +706,8 @@
    "auth": {
     "user": "u",
     "password": "p€"
-   }
+   },
+   "query": null
   },
   {
    "input": "wss://u:p@H.example:443/x",
@@ -702,7 +721,8 @@
    "auth": {
     "user": "u",
     "password": "p"
-   }
+   },
+   "query": null
   },
   {
    "input": "wss://c%63:p%3aw@H/",
@@ -716,7 +736,8 @@
    "auth": {
     "user": "cc",
     "password": "p:w"
-   }
+   },
+   "query": null
   },
   {
    "input": "ws://u:p%2Fq%20r%25@h.example/",
@@ -730,7 +751,8 @@
    "auth": {
     "user": "u",
     "password": "p/q r%"
-   }
+   },
+   "query": null
   },
   {
    "input": "ws://u:!$&'()*+,;=~._-@h.example/",
@@ -744,7 +766,8 @@
    "auth": {
     "user": "u",
     "password": "!$&'()*+,;=~._-"
-   }
+   },
+   "query": null
   },
   {
    "input": "ws://u:p@[::1]:9000/",
@@ -758,7 +781,8 @@
    "auth": {
     "user": "u",
     "password": "p"
-   }
+   },
+   "query": null
   },
   {
    "input": "http://h.example/",
@@ -794,6 +818,119 @@
   },
   {
    "input": "ws://h.example/?q=1",
+   "ok": true,
+   "address": "ws://h.example/?q=1",
+   "proto": "ws",
+   "tls": false,
+   "host": "h.example",
+   "port": 80,
+   "path": "/",
+   "query": "q=1"
+  },
+  {
+   "input": "wss://h.example/?__hubauth=tok_EN-1",
+   "ok": true,
+   "address": "wss://h.example/?__hubauth=tok_EN-1",
+   "proto": "ws",
+   "tls": true,
+   "host": "h.example",
+   "port": 443,
+   "path": "/",
+   "query": "__hubauth=tok_EN-1"
+  },
+  {
+   "input": "WSS://H.example?__hubauth=x",
+   "ok": true,
+   "address": "wss://h.example/?__hubauth=x",
+   "proto": "ws",
+   "tls": true,
+   "host": "H.example",
+   "port": 443,
+   "path": "/",
+   "query": "__hubauth=x"
+  },
+  {
+   "input": "ws://h.example:8080/a/b?x=1&y=%2F:@/?",
+   "ok": true,
+   "address": "ws://h.example:8080/a/b?x=1&y=%2F:@/?",
+   "proto": "ws",
+   "tls": false,
+   "host": "h.example",
+   "port": 8080,
+   "path": "/a/b",
+   "query": "x=1&y=%2F:@/?"
+  },
+  {
+   "input": "wss://u:p@h.example/x?t=1",
+   "ok": true,
+   "address": "wss://u:p@h.example/x?t=1",
+   "proto": "ws",
+   "tls": true,
+   "host": "h.example",
+   "port": 443,
+   "path": "/x",
+   "query": "t=1",
+   "auth": {
+    "user": "u",
+    "password": "p"
+   }
+  },
+  {
+   "input": "ws://h.example?t=a@b",
+   "ok": true,
+   "address": "ws://h.example/?t=a@b",
+   "proto": "ws",
+   "tls": false,
+   "host": "h.example",
+   "port": 80,
+   "path": "/",
+   "query": "t=a@b"
+  },
+  {
+   "input": "ws://h.example/?a=***",
+   "ok": true,
+   "address": "ws://h.example/?a=***",
+   "proto": "ws",
+   "tls": false,
+   "host": "h.example",
+   "port": 80,
+   "path": "/",
+   "query": "a=***"
+  },
+  {
+   "input": "ws://h.example/?",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example?",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/?q=1#f",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example?#f",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/?q=a b",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/?q=%zz",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/?q=é",
+   "ok": false
+  },
+  {
+   "input": "ws://h.example/?q=[1]",
+   "ok": false
+  },
+  {
+   "input": "h.example:80?x=1",
    "ok": false
   },
   {

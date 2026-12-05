@@ -118,6 +118,32 @@ test('wsClient sends one Basic Authorization header only when given credentials'
   assert.equal(heads[1].filter((l) => /^authorization:/i.test(l)).length, 0);
 });
 
+// Invariant: with `query`, the request target is `<path>?<query>` verbatim (escapes untouched, a bare part kept), alone
+// or with Basic credentials (still one Authorization line); without it, the target is the path alone.
+test('wsClient puts the query verbatim on the request line', async (t) => {
+  const srv = await server(t, { raw: true });
+  const heads = [];
+  const cases = [
+    { path: '/x', query: '__hubauth=t%2F1&y' },
+    { path: '/x', query: '__hubauth=t%2F1&y', auth: { user: 'cc', password: 'pw' } },
+    { path: '/x' },
+  ];
+  for (const extra of cases) {
+    const raw = net.connect({ host: '127.0.0.1', port: srv.port });
+    t.after(() => raw.destroy());
+    const ws = wsClient({ socket: raw, host: '127.0.0.1', port: srv.port, ...extra });
+    ws.on('error', () => {});
+    const s = await srv.accepted();
+    const seen = rawFrames(s, 'server');
+    await waitFor(() => seen.head !== null, 'the upgrade request');
+    heads.push(seen.head.split('\r\n'));
+  }
+  assert.equal(heads[0][0], 'GET /x?__hubauth=t%2F1&y HTTP/1.1');
+  assert.equal(heads[1][0], 'GET /x?__hubauth=t%2F1&y HTTP/1.1');
+  assert.equal(heads[1].filter((l) => /^authorization: Basic /i.test(l)).length, 1);
+  assert.equal(heads[2][0], 'GET /x HTTP/1.1');
+});
+
 // Invariant: a write larger than WS_PAYLOAD_MAX is split into several frames and arrives byte-exact, both ways.
 test('a write over WS_PAYLOAD_MAX arrives intact as several frames', async (t) => {
   const srv = await server(t);

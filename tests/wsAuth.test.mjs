@@ -1,62 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { maskAddress } from '../src/transport/addr.js';
 import { validateNetworkConfig } from '../src/transport/network.js';
 import { tmpDir } from './helpers.mjs';
 import { startHub } from './hubHelpers.mjs';
 import { netNode } from './netHelpers.mjs';
+import { gateProxy } from './wsHelpers.mjs';
 import { personal, settle, waitFor } from './tcpHelpers.mjs';
 
 // Credentials in ws:// and wss:// connection addresses (src/transport/addr.js, ws.js, connection.js, network.js,
-// engine.js), over real loopback sockets: a Basic-auth proxy stands in front of a listener or a hub as a code-hub
+// engine.js), over real loopback sockets: a gate proxy (wsHelpers.mjs) stands in front of a listener or a hub as a code-hub
 // share would, and answers 401 without the right Authorization header.
 
 const SHORT = { redialMinMs: 20, redialMaxMs: 40 };
 const closeAll = (t, ...things) => t.after(async () => { for (const x of things) await (x.close ?? x.destroy).call(x); });
 const WS = { port: 0, proto: 'ws' };
 const PASSWORD = 'p@ss';
+const BASIC = `cc:${PASSWORD}`; // what the gate proxy wants
 const ENCODED = 'p%40ss'; // as typed in an address
 const message = (node, inbox, body) => node.engine.messages(inbox).find((m) => m.body === body);
-
-// A TCP server in front of `targetPort`: it reads each upgrade head and forwards the connection only when the head
-// carries `Authorization: Basic base64("cc:p@ss")`; any other gets `401 Unauthorized`. `stats` counts both.
-async function authProxy(t, targetPort) {
-  const want = `Basic ${Buffer.from(`cc:${PASSWORD}`).toString('base64')}`;
-  const stats = { forwarded: 0, refused: 0 };
-  const sockets = new Set();
-  const srv = net.createServer((client) => {
-    sockets.add(client);
-    client.on('error', () => {});
-    let buf = Buffer.alloc(0);
-    const onData = (c) => {
-      buf = Buffer.concat([buf, c]);
-      const end = buf.indexOf('\r\n\r\n');
-      if (end < 0) return;
-      client.off('data', onData);
-      const auth = /^authorization: (.*)$/im.exec(buf.subarray(0, end).toString('latin1'))?.[1];
-      if (auth !== want) {
-        stats.refused += 1;
-        client.end('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="share"\r\nContent-Length: 0\r\n\r\n');
-        return;
-      }
-      stats.forwarded += 1;
-      const up = net.connect({ host: '127.0.0.1', port: targetPort });
-      sockets.add(up);
-      up.on('error', () => client.destroy());
-      client.on('error', () => up.destroy());
-      up.write(buf);
-      client.pipe(up);
-      up.pipe(client);
-    };
-    client.on('data', onData);
-  });
-  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  t.after(() => { srv.close(); for (const s of sockets) s.destroy(); });
-  return { port: srv.address().port, stats };
-}
 
 // ---- dialing through an auth proxy ----
 
@@ -64,7 +28,7 @@ async function authProxy(t, targetPort) {
 // proxy is reached and messages cross; the row shows the address with the password masked.
 test('a ws:// address with credentials reaches a listener behind a Basic-auth proxy', async (t) => {
   const alice = await netNode('alice', { listen: WS });
-  const proxy = await authProxy(t, alice.port());
+  const proxy = await gateProxy(t, alice.port(), { basic: BASIC });
   const bobDir = tmpDir('code-inbox-net-');
   const bob = await netNode('bob', { dataDir: bobDir, listen: null, connections: [`ws://cc:${ENCODED}@127.0.0.1:${proxy.port}/`] });
   closeAll(t, alice, bob);
@@ -85,7 +49,7 @@ test('a ws:// address with credentials reaches a listener behind a Basic-auth pr
 // retried with backoff, and the error never contains the password the address carried.
 test('missing or wrong credentials fail as WS_UPGRADE 401 without leaking the password', async (t) => {
   const alice = await netNode('alice', { listen: WS });
-  const proxy = await authProxy(t, alice.port());
+  const proxy = await gateProxy(t, alice.port(), { basic: BASIC });
   const none = `ws://127.0.0.1:${proxy.port}/a`; // distinct paths: one target twice is a duplicate
   const wrong = `ws://cc:wrongsecret@127.0.0.1:${proxy.port}/b`;
   const bob = await netNode('bob', { listen: null, connections: [none, wrong], limits: SHORT });
@@ -104,7 +68,7 @@ test('missing or wrong credentials fail as WS_UPGRADE 401 without leaking the pa
 // behind the same proxy with no hub-specific handling; the row's kind is detected as 'hub'.
 test('a ws:// address with credentials reaches a hub behind a Basic-auth proxy', async (t) => {
   const { port } = await startHub(t, { proto: 'ws' });
-  const proxy = await authProxy(t, port);
+  const proxy = await gateProxy(t, port, { basic: BASIC });
   const bob = await netNode('bob', { listen: null, connections: [`ws://cc:${ENCODED}@127.0.0.1:${proxy.port}/`] });
   closeAll(t, bob);
   const masked = `ws://cc:***@127.0.0.1:${proxy.port}/`;
@@ -119,7 +83,7 @@ test('a ws:// address with credentials reaches a hub behind a Basic-auth proxy',
 // password string appears nowhere in them.
 test('the password is masked in the state, the directory and the setNetwork reply, and kept in settings.json', async (t) => {
   const alice = await netNode('alice', { listen: WS });
-  const proxy = await authProxy(t, alice.port());
+  const proxy = await gateProxy(t, alice.port(), { basic: BASIC });
   const bobDir = tmpDir('code-inbox-net-');
   const full = `ws://cc:${ENCODED}@127.0.0.1:${proxy.port}/`;
   const masked = `ws://cc:***@127.0.0.1:${proxy.port}/`;
@@ -212,7 +176,7 @@ test('an entry with password *** restores the matching saved connection, or is r
 // matches nothing is refused with the saved list unchanged.
 test('re-saving the masked connection list keeps the saved passwords', async (t) => {
   const alice = await netNode('alice', { listen: WS });
-  const proxy = await authProxy(t, alice.port());
+  const proxy = await gateProxy(t, alice.port(), { basic: BASIC });
   const full = `ws://cc:${ENCODED}@127.0.0.1:${proxy.port}/`;
   const bob = await netNode('bob', { listen: null, connections: [full, 'ws://zz:gone@127.0.0.1:9/'], limits: SHORT });
   closeAll(t, alice, bob);
