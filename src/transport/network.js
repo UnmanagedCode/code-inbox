@@ -1,7 +1,7 @@
 import net from 'node:net';
 import tls from 'node:tls';
 import { CodedError } from '../errors.js';
-import { ADDRESS_MAX_CHARS, PASSWORD_MASK, PROTOS, TCP_LOOKUP_MS, formatAddress, isHost, isWildcardHost, lookupAll, maskAddress, maskInput, parseAddress, targetKey } from './addr.js';
+import { ADDRESS_MAX_CHARS, PROTOS, TCP_LOOKUP_MS, formatAddress, hidesSecret, isHost, isWildcardHost, lookupAll, maskAddress, maskInput, parseAddress, targetKey } from './addr.js';
 import { connectionLink } from './connection.js';
 import { createEndpoint } from './endpoint.js';
 import { listenerLink } from './listener.js';
@@ -21,10 +21,11 @@ const given = (v) => v !== undefined && v !== null && v !== '';
 //           allowed; port 0–65535, default TCP_DEFAULT_PORT (0 = ephemeral); proto one of PROTOS, default 'tcp'.
 //           Normalized without `proto` when it is 'tcp' (read it with addr.js's listenProto). Absent = null.
 //   connections: at most CONNECTIONS_MAX addresses (parseAddress: `host:port`, `ws://…` or `wss://…`, the URL forms
-//           with optional `user:password@`; host not a wildcard literal), at most ADDRESS_MAX_CHARS given and
-//           normalized (formatAddress), distinct once normalized and credential-free (addr.js targetKey). Absent = [].
-//           An entry whose password is PASSWORD_MASK stands for the `saved` connection (full addresses) with the same
-//           masked form and is replaced by it; with none it is refused. No refusal message carries a password.
+//           with optional `user:password@` and `?query`; host not a wildcard literal), at most ADDRESS_MAX_CHARS given
+//           and normalized (formatAddress), distinct once normalized, credential- and query-free (addr.js targetKey).
+//           Absent = []. An entry whose password or any query value is SECRET_MASK stands for the `saved` connection
+//           (full addresses) with the same masked form and is replaced by it; with none it is refused. No refusal
+//           message carries a password or a query value.
 export function validateNetworkConfig(input, { saved = [] } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) refuse('the network settings must be an object');
   const { listen: l, connections: c } = input;
@@ -44,11 +45,11 @@ export function validateNetworkConfig(input, { saved = [] } = {}) {
   const connections = list.map((a) => {
     if (typeof a !== 'string' || a.length > ADDRESS_MAX_CHARS) refuse(`a connection must be an address string of at most ${ADDRESS_MAX_CHARS} characters`);
     let p = parseAddress(a.trim());
-    if (!p) refuse(`${JSON.stringify(maskInput(a).slice(0, 80))} is not host:port, ws://[user:password@]host[:port][/path] or wss://[user:password@]host[:port][/path] with a port 1–65535`);
-    if (p.auth?.password === PASSWORD_MASK) {
+    if (!p) refuse(`${JSON.stringify(maskInput(a).slice(0, 80))} is not host:port, ws://[user:password@]host[:port][/path][?query] or wss://[user:password@]host[:port][/path][?query] with a port 1–65535`);
+    if (hidesSecret(p)) {
       const masked = formatAddress(p);
-      const match = saved.find((s) => maskAddress(s) === masked);
-      if (!match) refuse(`${JSON.stringify(masked.slice(0, 80))} shows a saved connection's hidden password, but no saved connection matches: give the password`);
+      const match = saved.find((s) => parseAddress(s) !== null && maskAddress(s) === masked); // an unreadable one masks to text that may parse
+      if (!match) refuse(`${JSON.stringify(maskAddress(masked).slice(0, 80))} shows a saved connection's hidden password or query value, but no saved connection matches: give it in full`);
       p = parseAddress(match);
     }
     if (isWildcardHost(p.host)) refuse(`${p.host} is every interface, not an address to connect to`);

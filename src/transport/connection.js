@@ -29,17 +29,17 @@ function sessionError(end) {
 // The byte pipe to `target` (a parseAddress result): a TCP socket, or WebSocket over TCP (ws://) or TLS (wss://:
 // verified against the default CA store, SNI unless an IP literal, ALPN http/1.1 so a front end never offers h2).
 function open(target, { connect, tlsConnect }) {
-  const { proto, tls, host, port, path, auth } = target;
+  const { proto, tls, host, port, path, query, auth } = target;
   if (proto === 'tcp') return connect({ host, port });
   const socket = tls ? tlsConnect({ host, port, ...(net.isIP(host) ? {} : { servername: host }), ALPNProtocols: ['http/1.1'] }) : connect({ host, port });
-  return wsClient({ socket, host, port, path, tls, auth });
+  return wsClient({ socket, host, port, path, query, tls, auth });
 }
 
 /**
  * → (core) => Link. `connect({host, port})` opens a TCP socket (net.connect unless injected); `tlsConnect` a wss://
  * connection's TLS socket (tls.connect unless injected).
  * The link's `address` (status(), endpoint presence and sessions) is the masked form (addr.js maskAddress): the password
- * stays in this closure and the upgrade request.
+ * and the query values stay in this closure and the upgrade request.
  * status() → {address, kind: 'peer'|'hub'|null, state, remote: [fp], error: {code, message}|null}; state is
  * 'connecting' (an attempt in progress), 'up', 'waiting' (a reconnect timer), 'idle' (peer mode: another direct
  * session serves everyone it reached) or 'stopped' (hub mode: replaced by a duplicate registration).

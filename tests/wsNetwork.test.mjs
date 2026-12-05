@@ -28,12 +28,12 @@ const message = (node, inbox, body) => node.engine.messages(inbox).find((m) => m
 test('network settings take a listen proto and ws:// / wss:// connections, normalized', () => {
   assert.deepEqual(validateNetworkConfig({ listen: { proto: 'ws' } }).listen, { host: '127.0.0.1', port: 47821, proto: 'ws' });
   for (const proto of ['WS', 'http', 'TCP', 5, true]) assert.throws(() => validateNetworkConfig({ listen: { proto } }), { code: 'NETWORK_INVALID' }, String(proto));
-  const { connections } = validateNetworkConfig({ connections: ['WS://Peer.Example:80/x', 'wss://Foo.trycloudflare.com:443', 'ws://[::1]:9000', 'h.example:80', 'ws://h.example/'] });
-  assert.deepEqual(connections, ['ws://peer.example/x', 'wss://foo.trycloudflare.com/', 'ws://[::1]:9000/', 'h.example:80', 'ws://h.example/']);
+  const { connections } = validateNetworkConfig({ connections: ['WS://Peer.Example:80/x', 'wss://Foo.trycloudflare.com:443', 'ws://[::1]:9000', 'h.example:80', 'ws://h.example/', 'wss://H.example?__hubauth=x'] });
+  assert.deepEqual(connections, ['ws://peer.example/x', 'wss://foo.trycloudflare.com/', 'ws://[::1]:9000/', 'h.example:80', 'ws://h.example/', 'wss://h.example/?__hubauth=x']);
   for (const pair of [['ws://h.example/', 'WS://H.example:80/'], ['wss://h.example', 'wss://h.example:443/'], ['h.example:5', 'H.EXAMPLE:5']]) {
     assert.throws(() => validateNetworkConfig({ connections: pair }), { code: 'NETWORK_INVALID' }, pair.join(' '));
   }
-  for (const a of ['http://h.example/', 'https://h.example/', 'ws://h.example/?q=1', 'ws://u@h.example/', 'ws://h.example/#x', 'ws://0.0.0.0/', 'wss://[::]/', 'ws://h.example:0/']) {
+  for (const a of ['http://h.example/', 'https://h.example/', 'ws://h.example/?', 'ws://u@h.example/', 'ws://h.example/#x', 'ws://0.0.0.0/', 'wss://[::]/', 'ws://h.example:0/']) {
     assert.throws(() => validateNetworkConfig({ connections: [a] }), { code: 'NETWORK_INVALID' }, a);
   }
   const host = (n) => ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(n)].join('.');

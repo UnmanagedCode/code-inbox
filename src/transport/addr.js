@@ -43,12 +43,13 @@ export function parseHostPort(s) {
 }
 
 const DEFAULT_PORT = { false: 80, true: 443 }; // ws, wss
-const URL_RE = /^(wss?):\/\/(?:([^@/?#\s]*)@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/.*)?$/i;
+const URL_RE = /^(wss?):\/\/(?:([^@/?#\s]*)@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/[^?#]*)?(?:\?([^#]*))?(#.*)?$/i;
 const PATH_RE = /^\/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$/; // RFC 3986 path characters only
+const QUERY_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})+$/; // RFC 3986 query characters only, at least one
 const USERINFO_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*$/; // RFC 3986 userinfo characters only
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
-export const PASSWORD_MASK = '***'; // what an address shows in place of its password
+export const SECRET_MASK = '***'; // what an address shows in place of its password and of each query value
 
 // {user, password} (percent-decoded) of a raw userinfo `user:password`, or null. The split is at the first ':' (RFC 7617:
 // a Basic user has none), so the password may hold ':'. Refused: no ':', an empty part, a decoded ':' in the user, a
@@ -74,52 +75,84 @@ const encodeUser = (s) => encodePart(s, /[A-Za-z0-9\-._~!$&'()*+,;=]/);
 const encodePassword = (s) => encodePart(s, /[A-Za-z0-9\-._~!$&'()*+,;=:]/);
 
 /**
- * A connection address (docs/transport.md → Connections) → {proto, tls, host, port, path, auth}, or null:
- *   `host:port`                          → proto 'tcp' (parseHostPort; path null)
- *   `ws://[user:password@]host[:port][/path]`  → proto 'ws', tls false, port default 80
- *   `wss://[user:password@]host[:port][/path]` → proto 'ws', tls true, port default 443
- * The host follows parseHostPort's rules; the path is '/' when absent. `auth` is {user, password} (percent-decoded; see
- * parseUserinfo for what is refused) for an address with credentials, else null (always null for tcp). Refused: any
- * other scheme, userinfo on `host:port`, a query, a fragment, an empty host, a port outside 1–65535.
+ * A connection address (docs/transport.md → Connections) → {proto, tls, host, port, path, query, auth}, or null:
+ *   `host:port`                          → proto 'tcp' (parseHostPort; path and query null)
+ *   `ws://[user:password@]host[:port][/path][?query]`  → proto 'ws', tls false, port default 80
+ *   `wss://[user:password@]host[:port][/path][?query]` → proto 'ws', tls true, port default 443
+ * The host follows parseHostPort's rules; the path is '/' when absent (so `wss://host?q` is `wss://host/?q`). `query`
+ * is the raw text after '?' (QUERY_RE characters, kept as given), or null without one. `auth` is {user, password}
+ * (percent-decoded; see parseUserinfo for what is refused) for an address with credentials, else null (always null for
+ * tcp). Refused: any other scheme, userinfo on `host:port`, an empty query, a query outside QUERY_RE, a fragment, an
+ * empty host, a port outside 1–65535.
  */
 export function parseAddress(s) {
   if (typeof s !== 'string') return null;
   const m = URL_RE.exec(s);
   if (!m) {
     const hp = parseHostPort(s);
-    return hp && { proto: 'tcp', tls: false, host: hp.host, port: hp.port, path: null, auth: null };
+    return hp && { proto: 'tcp', tls: false, host: hp.host, port: hp.port, path: null, query: null, auth: null };
   }
   const tls = m[1].toLowerCase() === 'wss';
   const path = m[5] ?? '/';
-  if (!PATH_RE.test(path)) return null;
+  if (!PATH_RE.test(path) || m[7] !== undefined) return null;
+  const query = m[6] ?? null;
+  if (query !== null && !QUERY_RE.test(query)) return null;
   const auth = m[2] === undefined ? null : parseUserinfo(m[2]);
   if (m[2] !== undefined && !auth) return null;
   const hp = parseHostPort(`${m[3]}:${m[4] ?? DEFAULT_PORT[tls]}`);
-  return hp && { proto: 'ws', tls, host: hp.host, port: hp.port, path, auth };
+  return hp && { proto: 'ws', tls, host: hp.host, port: hp.port, path, query, auth };
 }
 
 // The one spelling of a parsed address: `host:port` (formatHostPort), or a lowercased ws:// / wss:// with the userinfo
-// re-encoded, the port only when it is not the scheme's default and the path as given.
-export function formatAddress({ proto, tls, host, port, path, auth = null }) {
+// re-encoded, the port only when it is not the scheme's default, and the path and query as given.
+export function formatAddress({ proto, tls, host, port, path, query = null, auth = null }) {
   if (proto === 'tcp') return formatHostPort(host, port);
   const h = formatHostPort(host, port);
   const userinfo = auth ? `${encodeUser(auth.user)}:${encodePassword(auth.password)}@` : '';
-  return `${tls ? 'wss' : 'ws'}://${userinfo}${port === DEFAULT_PORT[tls] ? h.slice(0, h.lastIndexOf(':')) : h}${path}`;
+  return `${tls ? 'wss' : 'ws'}://${userinfo}${port === DEFAULT_PORT[tls] ? h.slice(0, h.lastIndexOf(':')) : h}${path}${query === null ? '' : `?${query}`}`;
 }
 
-// Raw text a human typed, safe to echo in a refusal: everything up to the last '@' (the userinfo, wherever the '/' or
-// '?' that would end an authority fell) is replaced by `***@`, the scheme kept.
-export const maskInput = (s) => s.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)?[^]*@/, '$1***@');
+// Raw text a human typed, safe to echo in a refusal. Anything that could be a password or a query value is hidden:
+//   no '?' or '#': everything up to the last '@' (the userinfo, wherever the '/' that would end an authority fell);
+//   a '?' or '#' after the last '@' (or no '@'): that userinfo as above, then the delimiter and `***` in place of the rest;
+//   a '?' or '#' before the last '@': userinfo and query cannot be told apart, so nothing after the scheme is kept.
+export function maskInput(s) {
+  const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(s)?.[0] ?? '';
+  const rest = s.slice(scheme.length);
+  const at = rest.lastIndexOf('@');
+  const q = rest.search(/[?#]/);
+  if (q < 0) return at < 0 ? s : `${scheme}${SECRET_MASK}@${rest.slice(at + 1)}`;
+  if (at > q) return `${scheme}${SECRET_MASK}`;
+  const head = at < 0 ? rest.slice(0, q) : `${SECRET_MASK}@${rest.slice(at + 1, q)}`;
+  return `${scheme}${head}${rest[q]}${SECRET_MASK}`;
+}
 
-// An address as it may be shown: its one spelling with the password PASSWORD_MASK (unchanged without credentials). One
-// that does not parse (a hand-edited settings.json) is masked as raw text (maskInput), never shown as it is.
+// A raw query with every value SECRET_MASK: `name=value` → `name=***`, a part without '=' (it may be the secret itself)
+// → `***`, an empty part stays empty.
+const maskQuery = (q) => q.split('&').map((part) => {
+  if (!part) return part;
+  const eq = part.indexOf('=');
+  return eq < 0 ? SECRET_MASK : `${part.slice(0, eq)}=${SECRET_MASK}`;
+}).join('&');
+
+// Whether a parsed address shows a hidden secret: its password or any query value (or bare part) is SECRET_MASK.
+export const hidesSecret = (p) => p.auth?.password === SECRET_MASK || (p.query ?? '').split('&').some((part) => part.slice(part.indexOf('=') + 1) === SECRET_MASK);
+
+// An address as it may be shown: its one spelling with the password and every query value SECRET_MASK (unchanged
+// without either). One that does not parse (a hand-edited settings.json) is masked as raw text (maskInput), never shown
+// as it is.
 export function maskAddress(address) {
   const p = parseAddress(address);
-  return p ? formatAddress(p.auth ? { ...p, auth: { ...p.auth, password: PASSWORD_MASK } } : p) : maskInput(String(address));
+  if (!p) return maskInput(String(address));
+  return formatAddress({
+    ...p,
+    auth: p.auth && { ...p.auth, password: SECRET_MASK },
+    query: p.query === null ? null : maskQuery(p.query),
+  });
 }
 
-// What a connection dials, credentials aside: two addresses with one target key reach the same far end.
-export const targetKey = (p) => formatAddress({ ...p, auth: null });
+// What a connection dials, credentials and query aside: two addresses with one target key reach the same far end.
+export const targetKey = (p) => formatAddress({ ...p, auth: null, query: null });
 
 const defaultLookup = (name) => dns.lookup(name, { all: true });
 
