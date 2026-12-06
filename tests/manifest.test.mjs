@@ -60,9 +60,9 @@ test('the backend serves the health path and MCP endpoint the manifest names', a
   await x.close();
 });
 
-// Invariant: every user-facing title of the plugin is the manifest name (the nav label and the page's <title>).
-test('every user-facing title equals the manifest name', () => {
-  assert.equal(MANIFEST.frontend.navLabel, MANIFEST.name);
+// Invariant: the Apps-menu nav label is the manifest name without its "Code " prefix, and the page's <title> is the manifest name.
+test('nav label is the bare manifest name and the page title equals the manifest name', () => {
+  assert.equal(MANIFEST.frontend.navLabel, MANIFEST.name.replace(/^Code /, ''));
   const html = fs.readFileSync(new URL('../frontend/index.html', import.meta.url), 'utf8');
   assert.equal(/<title>([^<]*)<\/title>/.exec(html)?.[1], MANIFEST.name);
 });
