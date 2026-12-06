@@ -29,7 +29,7 @@ Details of every flow: [docs/features.md](docs/features.md).
 
 1. Settings → Plugins → **Rescan**, then **Enable** `code-inbox`.
 2. Run `npm install` in the plugin's checkout. This also builds the UI (`prepare`).
-3. Open **Code Inbox** in cc's navigation.
+3. Open **Inbox** (under **Agents & messages**) in cc's Apps menu.
 4. Set a **name** and pick a **transport**: the absolute path of a **share directory**, or **Network**: an optional listener (a host, a port and a protocol, TCP or WebSocket; loopback by default) plus any number of **connections** (`host:port`, `ws://…` or `wss://…` of another install's listener or of a hub: [Run the hub](#run-the-hub)). Then press **Announce**.
    - Behind cloudflared or Tailscale Funnel: keep the listener on loopback, choose WebSocket, and give others the tunnel's `wss://` URL; behind a code-hub share that URL carries its credentials, `wss://user:password@host/` or the share link's `wss://host/?__hubauth=<token>` ([docs/transport.md → Behind a tunnel](docs/transport.md#behind-a-tunnel)).
    - In network mode everyone you are connected to, or who shares a hub with you, appears in the **Directory** and can be invited. A **contact card** (Contacts panel → Copy) says who you are, not where: importing one makes that identity a contact.

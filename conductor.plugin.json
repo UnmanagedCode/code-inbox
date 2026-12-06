@@ -9,7 +9,8 @@
   },
   "frontend": {
     "path": "/",
-    "navLabel": "Code Inbox",
+    "navLabel": "Inbox",
+    "category": "Agents & messages",
     "icon": "message-square-code"
   },
   "mcp": {
