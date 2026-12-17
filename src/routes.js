@@ -43,6 +43,10 @@ export const STATUS = {
   FILE_TOO_LARGE: 413,
   UPLOAD_STALLED: 408,
   CONDUCTOR_UNAVAILABLE: 503,
+  CONDUCTOR_RESTORING: 409,
+  SPAWN_REFUSED: 502,
+  TITLE_REFUSED: 502,
+  PROMPT_REFUSED: 502,
 };
 
 export const statusFor = (err) => (err instanceof CodedError ? STATUS[err.code] ?? 409 : 500);
@@ -96,6 +100,7 @@ export function buildRoutes({ engine, notifier, cc, mcp }) {
     },
     post(/^\/api\/operators$/, ({ body }) => notifier.createOperator(body)),
     post(new RegExp(`^/api/operators/${id}/update$`), ({ params, body }) => notifier.updateOperator(params[0], body)),
+    post(new RegExp(`^/api/operators/${id}/activate$`), ({ params }) => notifier.activate(params[0])),
     post(new RegExp(`^/api/operators/${id}/delete$`), ({ params }) => notifier.deleteOperator(params[0])),
     post(new RegExp(`^/api/inboxes/${id}/operator$`), ({ params, body }) => notifier.assignInbox(params[0], field(body, 'operatorId'))),
     post(/^\/api\/default-operator$/, ({ body }) => notifier.setDefaultOperator(field(body, 'operatorId'))),

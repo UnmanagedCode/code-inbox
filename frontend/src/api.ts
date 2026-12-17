@@ -1,4 +1,4 @@
-import type { FileState, Message, OperatorView, Session, State } from './types';
+import type { ActivateResult, FileState, Message, OperatorView, Session, State } from './types';
 
 // A refused request: `code` is the backend's machine code (e.g. NOT_MEMBER), when it sent one.
 export class ApiError extends Error {
@@ -47,6 +47,7 @@ export const api = {
   createOperator: (name: string, startPrompt: string) => call<{ operator: OperatorView }>('POST', 'api/operators', { name, startPrompt }),
   updateOperator: (id: string, name: string, startPrompt: string) => call<{ operator: OperatorView }>('POST', `api/operators/${seg(id)}/update`, { name, startPrompt }),
   deleteOperator: (id: string) => call<{ id: string }>('POST', `api/operators/${seg(id)}/delete`),
+  activateOperator: (id: string) => call<ActivateResult>('POST', `api/operators/${seg(id)}/activate`),
   assignInbox: (inbox: string, operatorId: string | null) => call('POST', `api/inboxes/${seg(inbox)}/operator`, { operatorId }),
   setDefaultOperator: (operatorId: string | null) => call('POST', 'api/default-operator', { operatorId }),
   fetchFile: (inbox: string, msg: string) => call<{ state: FileState; have: number; error: string | null }>('POST', `api/inboxes/${seg(inbox)}/messages/${seg(msg)}/file/fetch`),

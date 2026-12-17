@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { api, describe } from '../api';
-import type { OperatorView, Session, State } from '../types';
+import type { ActivateResult, OperatorView, Session, State } from '../types';
 import { when } from '../format';
 import { useAction } from '../useAction';
 import { usePoll } from '../usePoll';
@@ -12,10 +12,18 @@ const SESSIONS_POLL_MS = 10_000;
 // Where an operator's conductor is, as cc reports it.
 // `known`: cc's session list has loaded and its last poll succeeded; without it the row cannot say whether the conductor runs.
 function conductorText(op: OperatorView, session: Session | undefined, known: boolean): string {
-  if (!op.sessionId) return 'no conductor yet: one starts with the next mail';
+  if (!op.sessionId) return 'no conductor yet: one starts with the next mail or Activate';
   if (!known) return 'checking…';
   if (session?.live) return `${session.displayStatus ?? session.status ?? 'running'} (${op.sessionId.slice(0, 8)})`;
-  return 'not running: a new one starts with the next mail';
+  return 'not running: a new one starts with the next mail or Activate';
+}
+
+// What an activation did, for the row it ran on.
+function activatedText(r: ActivateResult): string {
+  const id = r.sessionId.slice(0, 8);
+  if (r.spawned) return `Started conductor ${id}`;
+  if (r.prompted) return `Prompted conductor ${id}${r.count ? ` with ${r.count} message(s)` : ''}`;
+  return `Already running (${id}): nothing sent`;
 }
 
 function EditForm({ op, busy, run, done }: { op: OperatorView; busy: boolean; run: (fn: () => Promise<unknown>) => Promise<void>; done: () => void }) {
@@ -37,6 +45,7 @@ function EditForm({ op, busy, run, done }: { op: OperatorView; busy: boolean; ru
 export function OperatorsPanel({ state, refresh }: { state: State; refresh: () => void }) {
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [activated, setActivated] = useState<{ id: string; text: string } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [startPrompt, setStartPrompt] = useState('');
@@ -67,6 +76,7 @@ export function OperatorsPanel({ state, refresh }: { state: State; refresh: () =
                 <>
                   <div className="row">
                     <strong className="grow">{o.name}</strong>
+                    <button type="button" disabled={busy} onClick={() => void run(async () => { setActivated({ id: o.id, text: activatedText(await api.activateOperator(o.id)) }); })}>Activate</button>
                     <button type="button" data-variant="ghost" disabled={busy} onClick={() => setEditing(o.id)}>Edit</button>
                     <ConfirmButton label="Delete" confirmLabel="Delete operator" disabled={busy} onConfirm={() => void run(() => api.deleteOperator(o.id))} />
                   </div>
@@ -76,6 +86,7 @@ export function OperatorsPanel({ state, refresh }: { state: State; refresh: () =
                     <dt>Last delivery</dt><dd>{o.lastDelivery ? `${when(o.lastDelivery.at)}: ${o.lastDelivery.count} message(s)` : '—'}</dd>
                     {o.lastError && <><dt>Waiting</dt><dd>{o.lastError.reason}</dd></>}
                   </dl>
+                  {activated?.id === o.id && <p role="status">{activated.text}</p>}
                 </>
               )}
             </li>

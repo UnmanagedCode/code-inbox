@@ -86,3 +86,5 @@ export interface State {
 
 // One operator's remembered conductor, joined to cc's row for it (null status: cc lists no such session).
 export interface Session { operatorId: string; sessionId: string; status: string | null; displayStatus: string | null; live: boolean }
+
+export interface ActivateResult { operatorId: string; sessionId: string; spawned: boolean; prompted: boolean; count: number }
