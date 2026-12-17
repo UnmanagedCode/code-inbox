@@ -151,6 +151,8 @@ Cursors, unread counts, the notifier's per-inbox watermarks and `read_messages {
   3. `step: 'title'`: set the title to the operator's current name, then `step: 'prompt'`.
   4. `send_prompt`, regardless of the conductor's status: with `step: 'prompt'` the text is preceded by the start prompt. On delivery advance each covered inbox's watermark, set `step: null`, save once.
   5. Any failure records why in the lane's `lastError` and re-arms after `NOTIFY_RETRY_MS`; a refused or failed step is resumed on the same session.
+- **Delivery outcome:** `deliver` resolves `null` (the operator vanished), `{ok:false, code, reason}` (a failed step) or `{ok:true, sessionId, spawned, prompted, count}`. The automatic path turns a failure into the lane's `lastError` plus a retry at `NOTIFY_RETRY_MS`.
+- **Activate** (`activate(opId)`): waits for the lane's flush in flight, cancels the lane's timer, then runs `flush` in manual mode on the same lane (registered as that lane's `flushing`, so it never overlaps another flush). With mail owed it delivers it as usual. With nothing owed it sends `activationText`, or nothing to a live conductor with `step: null`. With nothing owed a failure arms no retry and sets no `lastError`; it is thrown as a `CodedError` for the route.
 - **Routing edit** (`reroute`, under a per-data-dir lock): `src/operators.js` validates and returns the next routing → `engine.saveRouting` → drop the `notify.json` entry and lane of operators that no longer exist → `sweepNone` (inboxes that became None advance to the engine's max seq, dropping their owed mail) → arm operators with owed mail.
 - The scheduler and clock are injected (`schedule(fn, ms)` → cancel, `now()`); tests drive them with a fake clock.
 

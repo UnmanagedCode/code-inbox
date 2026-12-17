@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { NOTIFY_DEBOUNCE_MS } from '../src/notifier.js';
 import { EMPTY_ROUTING, OPERATOR_NAME_MAX, START_PROMPT_MAX, deleteOperator, routeOf } from '../src/operators.js';
-import { connectPersonal, fakeCc, fakeClock, makeInstall, syncAll, tmpDir } from './helpers.mjs';
+import { PAGE_HEADERS, connectPersonal, fakeCc, fakeClock, makeInstall, syncAll, tmpDir } from './helpers.mjs';
 
 // Makes obj[name]() run once, whoever calls it first.
 function once(obj, name) {
@@ -197,4 +197,24 @@ test('POST api/notify is gone; api/sessions lists remembered conductors with the
   assert.equal((await sessions()).sessions[0].live, false);
   s.cc.state.instances = [];
   assert.deepEqual((await sessions()).sessions, [{ operatorId: operator.id, sessionId: 'N1', status: null, displayStatus: null, live: false }]);
+}));
+
+// Invariant: POST api/operators/:id/activate answers the activation outcome, maps refusals to their statuses, and is
+// a mutating route (JSON body only, no cross-site request), so a refused request starts nothing.
+test('POST api/operators/:id/activate: outcome, refusals and the mutating guard', () => scoped(async (s) => {
+  const { operator } = await s.create('alpha');
+  const guarded = (headers) => s.a.rest('POST', `/api/operators/${operator.id}/activate`, {}, headers);
+  assert.equal((await guarded({ ...PAGE_HEADERS, 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await guarded({ ...PAGE_HEADERS, 'content-type': 'text/plain' })).status, 415);
+  assert.deepEqual(s.cc.state.spawns, []);
+  const ok = await s.post(`/api/operators/${operator.id}/activate`, {});
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json, { operatorId: operator.id, sessionId: 'N1', spawned: true, prompted: true, count: 0 });
+  const unknown = await s.post('/api/operators/nope/activate', {});
+  assert.deepEqual([unknown.status, unknown.json.code], [404, 'OPERATOR_UNKNOWN']);
+  const bare = await makeInstall(tmpDir(), { name: 'carol', env: {} });
+  const { operator: other } = (await bare.rest('POST', '/api/operators', { name: 'x', startPrompt: 's' })).json;
+  const down = await bare.rest('POST', `/api/operators/${other.id}/activate`, {});
+  assert.deepEqual([down.status, down.json.code], [503, 'CONDUCTOR_UNAVAILABLE']);
+  await bare.close();
 }));

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { NOTIFY_DEBOUNCE_MS, NOTIFY_RETRY_MS, NOTIFY_SPAWN_GRACE_MS } from '../src/notifier.js';
+import { NOTIFY_DEBOUNCE_MS, NOTIFY_RETRY_MS, NOTIFY_SPAWN_GRACE_MS, activationText } from '../src/notifier.js';
 import { loadIdentity } from '../src/identity.js';
 import { encodeRecord } from '../src/records.js';
 import { SHARE_ROOT } from '../src/transport/fileShare.js';
@@ -556,3 +556,165 @@ test('deleting an operator while the post-title save is pending sends nothing', 
   assert.deepEqual(s.cc.state.prompts, []);
   assert.deepEqual(savedNotify(s).operators, {});
 }));
+
+// ---- manual activation ----
+
+const rejects = (promise, code) => assert.rejects(promise, (err) => { assert.equal(err.code, code, err.message); return true; });
+const deferred = () => { let release; const gate = new Promise((r) => { release = () => r(null); }); return { gate, release }; };
+
+// Invariant: activating an operator with no conductor and no mail owed is spawn → title → one first prompt (start
+// prompt + an activation note listing the routed inboxes, no body), and it leaves the watermarks alone: mail that
+// arrives afterwards is delivered once, to the same conductor, without the start prompt.
+test('activating an operator with no conductor and no mail spawns, titles and sends one first prompt', () => scoped(async (s) => {
+  const op = await s.operator('alpha');
+  await s.a.notifier.setDefaultOperator(op.id);
+  const out = await s.a.notifier.activate(op.id);
+  assert.deepEqual(s.sequence(), ['POST /api/instances', 'PUT /api/sessions/N1/title', 'POST /mcp/tools/send_prompt']);
+  assert.deepEqual(out, { operatorId: op.id, sessionId: 'N1', spawned: true, prompted: true, count: 0 });
+  const [{ text }] = s.cc.state.prompts;
+  assert.ok(text.startsWith(`${START}\n\n[code-inbox] Activated`), text);
+  assert.ok(text.includes(`(${s.P.slice(0, 8)})`) && text.includes(`(${s.T.slice(0, 8)})`), text);
+  assert.match(text, /untrusted/);
+  assert.equal(text.includes('SENTINEL'), false);
+  assert.equal(s.a.notifier.view().operators[0].sessionId, 'N1');
+  assert.equal(s.a.notifier.view().operators[0].lastDelivery, null, 'an activation is not a delivery');
+  await s.fromBob();
+  await s.tick();
+  assert.equal(s.cc.state.spawns.length, 1);
+  assert.equal(s.cc.state.prompts.length, 2);
+  assert.equal(s.cc.state.prompts[1].text.startsWith('[code-inbox] New mail'), true, 'no second start prompt');
+}));
+
+// Invariant: with mail owed, Activate delivers it now through the normal path (start prompt + the usual text), once:
+// the cancelled debounce and the retry timer send nothing more.
+test('activating with mail owed delivers it immediately, once', () => scoped(async (s) => {
+  const op = await s.operator();
+  await s.a.notifier.setDefaultOperator(op.id);
+  await s.fromBob(s.P, 2);
+  const out = await s.a.notifier.activate(op.id);
+  assert.equal(out.count, 2);
+  assert.equal(s.cc.state.prompts.length, 1);
+  assert.ok(s.cc.state.prompts[0].text.startsWith(`${START}\n\n[code-inbox] New mail: `));
+  assert.match(s.cc.state.prompts[0].text, /2 from bob/);
+  assert.equal(s.a.notifier.view().operators[0].owed, 0);
+  await s.tick();
+  await s.tick(NOTIFY_RETRY_MS);
+  assert.equal(s.cc.state.prompts.length, 1);
+}));
+
+// Invariant: a live, already-primed conductor with nothing owed is left alone: nothing sent, nothing spawned.
+test('activating a live conductor with nothing owed sends nothing', () => scoped(async (s) => {
+  const op = await s.operator();
+  await s.a.notifier.setDefaultOperator(op.id);
+  await s.fromBob();
+  await s.tick();
+  const out = await s.a.notifier.activate(op.id);
+  assert.deepEqual(out, { operatorId: op.id, sessionId: 'N1', spawned: false, prompted: false, count: 0 });
+  assert.equal(s.cc.state.spawns.length, 1);
+  assert.equal(s.cc.state.prompts.length, 1);
+}));
+
+// Invariant: activations of one operator are serialized on its lane: two at once start one conductor.
+test('concurrent activations start one conductor', () => scoped(async (s) => {
+  const op = await s.operator();
+  const results = await Promise.all([s.a.notifier.activate(op.id), s.a.notifier.activate(op.id)]);
+  assert.equal(s.cc.state.spawns.length, 1);
+  assert.equal(results.filter((r) => r.spawned).length, 1);
+  assert.equal(s.cc.state.prompts.length, 1);
+}));
+
+// Invariant: an activation never overlaps an automatic flush of the same lane: it waits for it and starts no second
+// conductor.
+test('activating during an in-flight automatic flush starts no second conductor', () => scoped(async (s) => {
+  const op = await s.operator();
+  await s.a.notifier.setDefaultOperator(op.id);
+  const { gate, release } = deferred();
+  s.cc.state.spawn = () => gate;
+  await s.fromBob();
+  s.clock.advance(NOTIFY_DEBOUNCE_MS);
+  await s.waitFor(() => s.cc.state.spawns.length === 1, 'the automatic spawn');
+  const activation = s.a.notifier.activate(op.id);
+  release();
+  const out = await activation;
+  await s.a.notifier.settled();
+  assert.equal(s.cc.state.spawns.length, 1);
+  assert.equal(out.spawned, false);
+  assert.equal(s.cc.state.prompts.length, 1);
+}));
+
+// Invariant: inside NOTIFY_SPAWN_GRACE_MS a remembered conductor that is not live is waited for: Activate is refused
+// (CONDUCTOR_RESTORING), not allowed to replace it; after the grace it starts one replacement.
+test('inside the grace a non-live remembered conductor is refused, not replaced', () => scoped(async (s) => {
+  const op = await s.operator();
+  await s.a.notifier.activate(op.id);
+  s.cc.state.instances.find((r) => r.sessionId === 'N1').status = 'exited';
+  await rejects(s.a.notifier.activate(op.id), 'CONDUCTOR_RESTORING');
+  assert.equal(s.cc.state.spawns.length, 1);
+  await s.tick(NOTIFY_SPAWN_GRACE_MS);
+  const out = await s.a.notifier.activate(op.id);
+  assert.equal(s.cc.state.spawns.length, 2);
+  assert.equal(out.sessionId, 'N2');
+}));
+
+// Invariant: a failed activation with nothing owed is reported to the human and not retried in the background.
+test('a refused spawn with nothing owed is reported and not retried', () => scoped(async (s) => {
+  const op = await s.operator();
+  s.cc.state.spawn = () => failure('no capacity');
+  await rejects(s.a.notifier.activate(op.id), 'SPAWN_REFUSED');
+  await s.tick(NOTIFY_RETRY_MS);
+  assert.equal(s.cc.state.spawns.length, 1);
+  assert.equal(s.a.notifier.view().operators[0].lastError, null);
+}));
+
+// Invariant: with mail owed, a failed activation is reported AND the lane retries the delivery, once.
+test('a refused spawn with mail owed is reported and retried by the lane', () => scoped(async (s) => {
+  const op = await s.operator();
+  await s.a.notifier.setDefaultOperator(op.id);
+  s.cc.state.spawn = () => failure('no capacity');
+  await s.fromBob();
+  await rejects(s.a.notifier.activate(op.id), 'SPAWN_REFUSED');
+  assert.match(s.a.notifier.view().operators[0].lastError.reason, /spawn failed/);
+  s.cc.state.spawn = null;
+  await s.tick(NOTIFY_RETRY_MS);
+  assert.equal(s.cc.state.prompts.length, 1);
+  assert.match(s.cc.state.prompts[0].text, /1 from bob/);
+}));
+
+// Invariant: a refused title on activation keeps the spawned session; the next Activate resumes on it.
+test('a refused title on activation is resumed on the same conductor', () => scoped(async (s) => {
+  const op = await s.operator();
+  s.cc.state.setTitle = () => failure('title down');
+  await rejects(s.a.notifier.activate(op.id), 'TITLE_REFUSED');
+  assert.equal(s.a.notifier.view().operators[0].step, 'title');
+  s.cc.state.setTitle = null;
+  const out = await s.a.notifier.activate(op.id);
+  assert.equal(s.cc.state.spawns.length, 1);
+  assert.deepEqual([out.sessionId, out.spawned, out.prompted], ['N1', false, true]);
+  assert.equal(s.cc.state.prompts[0].text.startsWith(`${START}\n\n`), true);
+}));
+
+// Invariant: an unknown operator is refused; an operator no inbox routes to can still be activated, and its note says so.
+test('activating an unknown operator is refused; an unrouted one is allowed', () => scoped(async (s) => {
+  await rejects(s.a.notifier.activate('nope'), 'OPERATOR_UNKNOWN');
+  const op = await s.operator();
+  await s.a.notifier.activate(op.id);
+  assert.match(s.cc.state.prompts[0].text, /No inbox routes to you yet/);
+}));
+
+// Invariant: an operator deleted while its conductor is being spawned is refused as unknown, and no conductor is
+// remembered for it (the spawned session is left running).
+test('an operator deleted during activation is refused and not remembered', () => scoped(async (s) => {
+  const op = await s.operator();
+  s.cc.state.spawn = async () => { await s.a.notifier.deleteOperator(op.id); return null; };
+  await rejects(s.a.notifier.activate(op.id), 'OPERATOR_UNKNOWN');
+  assert.equal(op.id in savedNotify(s).operators, false);
+  assert.deepEqual(s.cc.state.prompts, []);
+}));
+
+// Invariant: the activation note names only the inboxes given, with unread counts and id8, plus the untrusted notice.
+test('activationText lists the given inboxes and the untrusted-content notice', () => {
+  const text = activationText([{ id: 'abcdef0123456789', unread: 3 }], { inboxName: () => 'team' });
+  assert.match(text, /inbox team \(abcdef01\): 3 unread/);
+  assert.match(text, /untrusted/);
+  assert.match(activationText([], { inboxName: () => null }), /No inbox routes to you yet/);
+});

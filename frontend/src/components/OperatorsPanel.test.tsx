@@ -13,13 +13,13 @@ const stateWith = (notify: Partial<NotifyView> = {}) => ({
 }) as unknown as State;
 
 // Records every non-GET call; `refusal` answers the next one with a coded refusal.
-function stubFetch(refusal?: { status: number; code: string; error: string }) {
+function stubFetch(refusal?: { status: number; code: string; error: string }, answer: unknown = {}) {
   const calls: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     if (init.method === 'GET') return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
     calls.push({ url, body: JSON.parse(String(init.body)) });
     if (refusal) return new Response(JSON.stringify({ code: refusal.code, error: refusal.error }), { status: refusal.status });
-    return new Response(JSON.stringify({}), { status: 200 });
+    return new Response(JSON.stringify(answer), { status: 200 });
   }));
   return calls;
 }
@@ -60,6 +60,25 @@ describe('OperatorsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete operator' }));
     expect((await screen.findByRole('alert')).textContent).toBe('OPERATOR_IN_USE: operator is in use by the default');
+  });
+
+  // Invariant: Activate posts the operator's activate route, refreshes, and says what happened (the conductor's id8).
+  it('Activate posts the activate route and reports the conductor it started', async () => {
+    const calls = stubFetch(undefined, { operatorId: 'o1', sessionId: 'abcdef0123456789', spawned: true, prompted: true, count: 0 });
+    const refresh = vi.fn();
+    render(<OperatorsPanel state={stateWith({ operators: [op('o1', 'triage')] })} refresh={refresh} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual([{ url: 'api/operators/o1/activate', body: {} }]);
+    expect((await screen.findByRole('status')).textContent).toContain('abcdef01');
+  });
+
+  // Invariant: a refused activation is visible as "CODE: message".
+  it('a refused activation shows its code as an alert', async () => {
+    stubFetch({ status: 409, code: 'CONDUCTOR_RESTORING', error: 'waiting for cc to restore it' });
+    render(<OperatorsPanel state={stateWith({ operators: [op('o1', 'triage')] })} refresh={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('CONDUCTOR_RESTORING');
   });
 
   // Invariant: the default select posts the default operator (None → null); inbox routing is not on this panel.
