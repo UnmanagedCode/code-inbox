@@ -26,13 +26,26 @@ function sessionError(end) {
   return { code: 'CONNECTION_CLOSED', message: `the far end closed the connection during the handshake${by === 'peer' ? ` (${reason})` : ''}` };
 }
 
-// The byte pipe to `target` (a parseAddress result): a TCP socket, or WebSocket over TCP (ws://) or TLS (wss://:
-// verified against the default CA store, SNI unless an IP literal, ALPN http/1.1 so a front end never offers h2).
+// Why a TLS socket failed the attempt, when it failed certificate verification (Node sets `authorizationError` on the
+// socket before it destroys it, for a chain, expiry or hostname failure alike), else null.
+function tlsError(tlsSocket, err) {
+  const why = tlsSocket?.authorizationError;
+  if (!why) return null;
+  return {
+    code: 'TLS_UNTRUSTED',
+    message: `the far end's TLS certificate did not verify (${typeof why === 'string' ? why : why.code}: ${err.message}); if you trust this endpoint, turn off certificate verification for this connection (Don't verify certificate, or wss+insecure://)`,
+  };
+}
+
+// The byte pipe to `target` (a parseAddress result), and its TLS socket when its certificate is verified (null without
+// TLS, and for `insecure`: Node sets `authorizationError` on an unverified socket too, so it says nothing about a failure): a TCP socket, or WebSocket
+// over TCP (ws://) or TLS (wss://: verified against the default CA store unless `insecure`, SNI unless an IP literal,
+// ALPN http/1.1 so a front end never offers h2).
 function open(target, { connect, tlsConnect }) {
-  const { proto, tls, host, port, path, query, auth } = target;
-  if (proto === 'tcp') return connect({ host, port });
-  const socket = tls ? tlsConnect({ host, port, ...(net.isIP(host) ? {} : { servername: host }), ALPNProtocols: ['http/1.1'] }) : connect({ host, port });
-  return wsClient({ socket, host, port, path, query, tls, auth });
+  const { proto, tls, insecure, host, port, path, query, auth } = target;
+  if (proto === 'tcp') return { socket: connect({ host, port }), tls: null };
+  const secure = tls ? tlsConnect({ host, port, ...(net.isIP(host) ? {} : { servername: host }), ALPNProtocols: ['http/1.1'], ...(insecure ? { rejectUnauthorized: false } : {}) }) : null;
+  return { socket: wsClient({ socket: secure ?? connect({ host, port }), host, port, path, query, tls, auth }), tls: insecure ? null : secure };
 }
 
 /**
@@ -59,7 +72,7 @@ export function connectionLink({ address, connect, tlsConnect }) {
     let nextAt = 0;
     let retry = null; // cancel of the reconnect timer
     let halted = false; // hub mode: replaced by a duplicate registration; no reconnect until open/identitiesChanged
-    let current = null; // the attempt in progress or up: {socket, session, conn, side, regKey, settled, settle}
+    let current = null; // the attempt in progress or up: {socket, tls, session, conn, side, regKey, settled, settle}
     const link = {};
 
     const cancelRetry = () => { if (retry) { retry(); retry = null; } };
@@ -106,16 +119,16 @@ export function connectionLink({ address, connect, tlsConnect }) {
       // A peer session takes a session slot; a hub link takes none.
       if (kind !== 'hub' && !core.canDial()) { state = 'waiting'; return Promise.resolve(); }
       let settle;
-      const a = { socket: null, session: null, conn: null, side: null, settled: new Promise((r) => { settle = r; }) };
+      const a = { socket: null, tls: null, session: null, conn: null, side: null, settled: new Promise((r) => { settle = r; }) };
       a.settle = settle;
       current = a;
       state = 'connecting';
-      a.socket = open(target, { connect, tlsConnect });
+      ({ socket: a.socket, tls: a.tls } = open(target, { connect, tlsConnect }));
       greet({ socket: a.socket, schedule, handshakeMs: lim.handshakeMs }).then((g) => {
         if (a !== current) { a.socket.destroy(); return; }
         kind = KIND[g.kind];
         if (kind === 'peer') startPeer(a, g); else startHub(a, g);
-      }, (err) => failed(a, { code: err.code ?? 'CONNECTION_FAILED', message: err.message }));
+      }, (err) => failed(a, tlsError(a.tls, err) ?? { code: err.code ?? 'CONNECTION_FAILED', message: err.message }));
       return a.settled;
     }
 

@@ -20,11 +20,13 @@ const given = (v) => v !== undefined && v !== null && v !== '';
 //   listen: null (no listener) or {host, port, proto}: host an IP literal or hostname, default 127.0.0.1, a wildcard
 //           allowed; port 0–65535, default TCP_DEFAULT_PORT (0 = ephemeral); proto one of PROTOS, default 'tcp'.
 //           Normalized without `proto` when it is 'tcp' (read it with addr.js's listenProto). Absent = null.
-//   connections: at most CONNECTIONS_MAX addresses (parseAddress: `host:port`, `ws://…` or `wss://…`, the URL forms
+//   connections: at most CONNECTIONS_MAX addresses (parseAddress: `host:port`, `ws://…`, `wss://…` or `wss+insecure://…`, the URL forms
 //           with optional `user:password@` and `?query`; host not a wildcard literal), at most ADDRESS_MAX_CHARS given
-//           and normalized (formatAddress), distinct once normalized, credential- and query-free (addr.js targetKey).
+//           and normalized (formatAddress), distinct once normalized, credential-, query- and verification-free (addr.js
+//           targetKey: `wss://h/` and `wss+insecure://h/` are one target).
 //           Absent = []. An entry whose password or any query value is SECRET_MASK stands for the `saved` connection
-//           (full addresses) with the same masked form and is replaced by it; with none it is refused. No refusal
+//           (full addresses) with the same masked form (the certificate-verification flag aside) and is replaced by its
+//           secrets, keeping the given entry's flag; with none it is refused. No refusal
 //           message carries a password or a query value.
 export function validateNetworkConfig(input, { saved = [] } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) refuse('the network settings must be an object');
@@ -48,9 +50,12 @@ export function validateNetworkConfig(input, { saved = [] } = {}) {
     if (!p) refuse(`${JSON.stringify(maskInput(a).slice(0, 80))} is not host:port, ws://[user:password@]host[:port][/path][?query] or wss://[user:password@]host[:port][/path][?query] with a port 1–65535`);
     if (hidesSecret(p)) {
       const masked = formatAddress(p);
-      const match = saved.find((s) => parseAddress(s) !== null && maskAddress(s) === masked); // an unreadable one masks to text that may parse
+      const match = saved.find((s) => { // an unreadable one masks to text that may parse
+        const q = parseAddress(s);
+        return q !== null && maskAddress(formatAddress({ ...q, insecure: p.insecure })) === masked;
+      });
       if (!match) refuse(`${JSON.stringify(maskAddress(masked).slice(0, 80))} shows a saved connection's hidden password or query value, but no saved connection matches: give it in full`);
-      p = parseAddress(match);
+      p = { ...parseAddress(match), insecure: p.insecure };
     }
     if (isWildcardHost(p.host)) refuse(`${p.host} is every interface, not an address to connect to`);
     const address = formatAddress(p);

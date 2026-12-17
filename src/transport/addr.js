@@ -43,7 +43,7 @@ export function parseHostPort(s) {
 }
 
 const DEFAULT_PORT = { false: 80, true: 443 }; // ws, wss
-const URL_RE = /^(wss?):\/\/(?:([^@/?#\s]*)@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/[^?#]*)?(?:\?([^#]*))?(#.*)?$/i;
+const URL_RE = /^(wss?|wss\+insecure):\/\/(?:([^@/?#\s]*)@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/[^?#]*)?(?:\?([^#]*))?(#.*)?$/i;
 const PATH_RE = /^\/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$/; // RFC 3986 path characters only
 const QUERY_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})+$/; // RFC 3986 query characters only, at least one
 const USERINFO_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*$/; // RFC 3986 userinfo characters only
@@ -75,10 +75,11 @@ const encodeUser = (s) => encodePart(s, /[A-Za-z0-9\-._~!$&'()*+,;=]/);
 const encodePassword = (s) => encodePart(s, /[A-Za-z0-9\-._~!$&'()*+,;=:]/);
 
 /**
- * A connection address (docs/transport.md → Connections) → {proto, tls, host, port, path, query, auth}, or null:
+ * A connection address (docs/transport.md → Connections) → {proto, tls, insecure, host, port, path, query, auth}, or null:
  *   `host:port`                          → proto 'tcp' (parseHostPort; path and query null)
  *   `ws://[user:password@]host[:port][/path][?query]`  → proto 'ws', tls false, port default 80
  *   `wss://[user:password@]host[:port][/path][?query]` → proto 'ws', tls true, port default 443
+ *   `wss+insecure://…` as wss://, with insecure true: the TLS certificate is not verified (false for every other form)
  * The host follows parseHostPort's rules; the path is '/' when absent (so `wss://host?q` is `wss://host/?q`). `query`
  * is the raw text after '?' (QUERY_RE characters, kept as given), or null without one. `auth` is {user, password}
  * (percent-decoded; see parseUserinfo for what is refused) for an address with credentials, else null (always null for
@@ -90,9 +91,11 @@ export function parseAddress(s) {
   const m = URL_RE.exec(s);
   if (!m) {
     const hp = parseHostPort(s);
-    return hp && { proto: 'tcp', tls: false, host: hp.host, port: hp.port, path: null, query: null, auth: null };
+    return hp && { proto: 'tcp', tls: false, host: hp.host, port: hp.port, path: null, query: null, auth: null, insecure: false };
   }
-  const tls = m[1].toLowerCase() === 'wss';
+  const scheme = m[1].toLowerCase();
+  const tls = scheme !== 'ws';
+  const insecure = scheme === 'wss+insecure';
   const path = m[5] ?? '/';
   if (!PATH_RE.test(path) || m[7] !== undefined) return null;
   const query = m[6] ?? null;
@@ -100,16 +103,17 @@ export function parseAddress(s) {
   const auth = m[2] === undefined ? null : parseUserinfo(m[2]);
   if (m[2] !== undefined && !auth) return null;
   const hp = parseHostPort(`${m[3]}:${m[4] ?? DEFAULT_PORT[tls]}`);
-  return hp && { proto: 'ws', tls, host: hp.host, port: hp.port, path, query, auth };
+  return hp && { proto: 'ws', tls, host: hp.host, port: hp.port, path, query, auth, insecure };
 }
 
 // The one spelling of a parsed address: `host:port` (formatHostPort), or a lowercased ws:// / wss:// with the userinfo
-// re-encoded, the port only when it is not the scheme's default, and the path and query as given.
-export function formatAddress({ proto, tls, host, port, path, query = null, auth = null }) {
+// re-encoded, the port only when it is not the scheme's default, and the path and query as given. `insecure` writes
+// the scheme wss+insecure://.
+export function formatAddress({ proto, tls, insecure = false, host, port, path, query = null, auth = null }) {
   if (proto === 'tcp') return formatHostPort(host, port);
   const h = formatHostPort(host, port);
   const userinfo = auth ? `${encodeUser(auth.user)}:${encodePassword(auth.password)}@` : '';
-  return `${tls ? 'wss' : 'ws'}://${userinfo}${port === DEFAULT_PORT[tls] ? h.slice(0, h.lastIndexOf(':')) : h}${path}${query === null ? '' : `?${query}`}`;
+  return `${tls ? (insecure ? 'wss+insecure' : 'wss') : 'ws'}://${userinfo}${port === DEFAULT_PORT[tls] ? h.slice(0, h.lastIndexOf(':')) : h}${path}${query === null ? '' : `?${query}`}`;
 }
 
 // Raw text a human typed, safe to echo in a refusal. Anything that could be a password or a query value is hidden:
@@ -151,8 +155,8 @@ export function maskAddress(address) {
   });
 }
 
-// What a connection dials, credentials and query aside: two addresses with one target key reach the same far end.
-export const targetKey = (p) => formatAddress({ ...p, auth: null, query: null });
+// What a connection dials, credentials, query and certificate verification aside: two addresses with one target key reach the same far end.
+export const targetKey = (p) => formatAddress({ ...p, auth: null, query: null, insecure: false });
 
 const defaultLookup = (name) => dns.lookup(name, { all: true });
 

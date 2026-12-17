@@ -79,6 +79,37 @@ describe('TransportPanel', () => {
     ]);
   });
 
+  // Invariant: a connection whose certificate is not verified is flagged by a warning note, and Verify certificate
+  // saves the list with that entry back on wss://, the others unchanged.
+  it('an unverified row shows the warning and Verify certificate swaps its scheme back', async () => {
+    const calls = stubFetch();
+    const refresh = vi.fn();
+    render(<TransportPanel state={network({ connections: [row('a.example:1'), row('wss+insecure://h.example/x'), row('wss://ok.example/')] })} refresh={refresh} />);
+    expect(screen.getAllByRole('note', { name: /^Certificate not verified/ })).toHaveLength(1);
+    expect(screen.getByRole('note', { name: 'Certificate not verified wss+insecure://h.example/x' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Verify certificate' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual([
+      { url: 'api/network', body: { listen: { host: '127.0.0.1', port: 47821 }, connections: ['a.example:1', 'wss://h.example/x', 'wss://ok.example/'] } },
+    ]);
+  });
+
+  // Invariant: a row that failed certificate verification offers Don't verify certificate, which saves the list with
+  // that entry on wss+insecure://; a verified row without that error offers neither button.
+  it('a TLS_UNTRUSTED row offers Don\'t verify certificate and swaps its scheme', async () => {
+    const calls = stubFetch();
+    const refresh = vi.fn();
+    const untrusted = { code: 'TLS_UNTRUSTED', message: 'the far end\'s TLS certificate did not verify' };
+    render(<TransportPanel state={network({ connections: [row('wss://ok.example/', { state: 'up' }), row('wss://u:***@bad.example/?t=***', { state: 'waiting', error: untrusted })] })} refresh={refresh} />);
+    expect(screen.getAllByRole('button', { name: 'Don\'t verify certificate' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Verify certificate' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Don\'t verify certificate' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual([
+      { url: 'api/network', body: { listen: { host: '127.0.0.1', port: 47821 }, connections: ['wss://ok.example/', 'wss+insecure://u:***@bad.example/?t=***'] } },
+    ]);
+  });
+
   // Invariant: each connection row says what answered there, its state, who it reached and why it is down.
   it('connection rows expose kind, state, peers and error by accessible name', () => {
     render(<TransportPanel state={network({
