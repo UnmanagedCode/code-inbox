@@ -37,14 +37,15 @@ function tlsError(tlsSocket, err) {
   };
 }
 
-// The byte pipe to `target` (a parseAddress result), and its TLS socket (null without TLS): a TCP socket, or WebSocket
+// The byte pipe to `target` (a parseAddress result), and its TLS socket when its certificate is verified (null without
+// TLS, and for `insecure`: Node sets `authorizationError` on an unverified socket too, so it says nothing about a failure): a TCP socket, or WebSocket
 // over TCP (ws://) or TLS (wss://: verified against the default CA store unless `insecure`, SNI unless an IP literal,
 // ALPN http/1.1 so a front end never offers h2).
 function open(target, { connect, tlsConnect }) {
   const { proto, tls, insecure, host, port, path, query, auth } = target;
   if (proto === 'tcp') return { socket: connect({ host, port }), tls: null };
   const secure = tls ? tlsConnect({ host, port, ...(net.isIP(host) ? {} : { servername: host }), ALPNProtocols: ['http/1.1'], ...(insecure ? { rejectUnauthorized: false } : {}) }) : null;
-  return { socket: wsClient({ socket: secure ?? connect({ host, port }), host, port, path, query, tls, auth }), tls: secure };
+  return { socket: wsClient({ socket: secure ?? connect({ host, port }), host, port, path, query, tls, auth }), tls: insecure ? null : secure };
 }
 
 /**

@@ -7,7 +7,7 @@ import { validateNetworkConfig } from '../src/transport/network.js';
 import { startHub } from './hubHelpers.mjs';
 import { netNode } from './netHelpers.mjs';
 import { personal, settle, waitFor } from './tcpHelpers.mjs';
-import { selfSignedCert, tlsFront } from './tlsHelpers.mjs';
+import { selfSignedCert, tlsFront, tlsReply } from './tlsHelpers.mjs';
 
 // Turning TLS certificate verification off per wss:// connection (the `wss+insecure://` scheme: src/transport/addr.js,
 // network.js, connection.js), over real loopback sockets: a TLS front end with a self-signed certificate stands in
@@ -112,7 +112,7 @@ test('a certificate for another name fails verified and passes insecure', async 
 });
 
 // Invariant: only certificate failures are TLS_UNTRUSTED: a wss:// dial at a far end that does not speak TLS keeps the
-// socket's own error code.
+// socket's own error code (EPROTO: the TLS stack's protocol error).
 test('a far end that does not speak TLS keeps its own error code', async (t) => {
   const alice = await netNode('alice', { listen: WS });
   const address = `wss://127.0.0.1:${alice.port()}/`;
@@ -120,8 +120,24 @@ test('a far end that does not speak TLS keeps its own error code', async (t) => 
   closeAll(t, alice, bob);
   await bob.engine.importCard(alice.card());
   await waitFor(() => rowError(bob, address), 'the failed attempt');
-  assert.ok(rowError(bob, address).code);
-  assert.notEqual(rowError(bob, address).code, 'TLS_UNTRUSTED');
+  assert.equal(rowError(bob, address).code, 'EPROTO');
+});
+
+// Invariant: with verification off, Node still sets authorizationError on the socket (the certificate does not verify),
+// but that is not why a later failure happened: a self-signed far end that refuses the upgrade (401) or closes before
+// its hello keeps the code that failure has (WS_UPGRADE, CONNECTION_PROTOCOL), never TLS_UNTRUSTED.
+test('a failure after unverified TLS keeps its own code, not TLS_UNTRUSTED', async (t) => {
+  const pair = selfSignedCert({ ips: ['127.0.0.1'] });
+  const refusing = await tlsReply(t, pair, 'HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n');
+  const closing = await tlsReply(t, pair, 'upgrade-then-close');
+  const unauthorized = `wss+insecure://127.0.0.1:${refusing.port}/`;
+  const silent = `wss+insecure://127.0.0.1:${closing.port}/`;
+  const bob = await netNode('bob', { listen: null, connections: [unauthorized, silent], limits: SHORT });
+  closeAll(t, bob);
+  await waitFor(() => rowError(bob, unauthorized) && rowError(bob, silent), 'both failures');
+  assert.equal(rowError(bob, unauthorized).code, 'WS_UPGRADE');
+  assert.match(rowError(bob, unauthorized).message, /401/);
+  assert.equal(rowError(bob, silent).code, 'CONNECTION_PROTOCOL');
 });
 
 // Invariant (wiring): rejectUnauthorized: false goes to tlsConnect for a wss+insecure:// connection and only for it

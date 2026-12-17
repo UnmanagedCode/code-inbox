@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
+import { wsAccept } from '../src/transport/ws.js';
 
 // TLS fixtures for tests, with no openssl and no committed keys: a self-signed certificate built in pure JS (a minimal
 // DER encoder), and a TLS front end that terminates TLS and forwards the bytes to a plain listener, as a tunnel does.
@@ -63,6 +64,27 @@ export async function tlsFront(t, targetPort, { key, cert }) {
     for (const s of [client, up]) { sockets.add(s); s.on('error', () => { client.destroy(); up.destroy(); }); }
     client.pipe(up);
     up.pipe(client);
+  });
+  srv.on('tlsClientError', () => {});
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.close(); for (const s of sockets) s.destroy(); });
+  return { port: srv.address().port };
+}
+
+/**
+ * A TLS server on a loopback ephemeral port that answers the WebSocket upgrade itself instead of forwarding it:
+ * `reply` 'upgrade-then-close' completes the upgrade (101) and closes before any hello; any other string is written
+ * as the raw HTTP response, then the connection ends. Closed by `t`'s cleanup. → {port}.
+ */
+export async function tlsReply(t, { key, cert }, reply) {
+  const sockets = new Set();
+  const srv = tls.createServer({ key, cert, ALPNProtocols: ['http/1.1'] }, (c) => {
+    sockets.add(c);
+    c.on('error', () => {});
+    c.once('data', (d) => {
+      const wsKey = /^sec-websocket-key: (.*)$/im.exec(d.toString('latin1'))?.[1]?.trim();
+      c.end(reply === 'upgrade-then-close' ? `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${wsAccept(wsKey)}\r\n\r\n` : reply);
+    });
   });
   srv.on('tlsClientError', () => {});
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
