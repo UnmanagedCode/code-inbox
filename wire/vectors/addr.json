@@ -1,5 +1,5 @@
 {
- "description": "Address vectors. isHost, isLoopbackHost and validateHubListen are shared by every hub implementation; parseAddress is dial-side and run by the Node endpoint only (hubs never dial). isHost: a string is an IP address or a hostname. isLoopbackHost: reachable from this machine only (localhost, 127.0.0.0/8, ::1, and their IPv4-mapped forms), judged on parsed addresses. validateHubListen: {host, port, proto} is accepted as given (ok: true) or refused HUB_INVALID (ok: false); a port that is not a JSON integer 0-65535 is refused, and proto must be one of addr.PROTOS exactly (a missing proto is refused). parseAddress: a connection address `input` is refused (ok: false) or parsed (ok: true) into {proto, tls, host (unbracketed), port, path}, and `address` is its one normalized spelling (formatAddress): host:port as before, or ws:// / wss:// with a lowercased scheme and host, the port only when it is not the scheme's default (80 / 443), the path as given ('/' when absent), the query as given. Query: `ws[s]://host[/path]?query` carries `query` (the raw text after '?', percent-escapes and case kept; null when absent, and on every host:port address); without a path the resource is '/', so `wss://host?q` is spelled `wss://host/?q`. The query is one or more RFC 3986 query characters (unreserved, sub-delims, ':', '@', '/', '?', valid %XX). Refused: an empty query (`?` alone), a fragment (with or without a query), a space, a non-ASCII character, '[', ']', '#' or a bad % escape in the query, and a query on host:port. Credentials: `ws[s]://user:password@host…` carries `auth` {user, password} (percent-decoded; null when absent, and on every host:port address); the userinfo is spelled once (every byte outside unreserved and sub-delims, plus ':' in the password, as uppercase %XX). Refused: no ':', an empty user or password, a decoded user containing ':', a decoded control character, an invalid UTF-8 escape, a second '@', a raw '/', '?', '#' or space, any non-ASCII character, and userinfo on host:port.",
+ "description": "Address vectors. isHost, isLoopbackHost and validateHubListen are shared by every hub implementation; parseAddress is dial-side and run by the Node endpoint only (hubs never dial). isHost: a string is an IP address or a hostname. isLoopbackHost: reachable from this machine only (localhost, 127.0.0.0/8, ::1, and their IPv4-mapped forms), judged on parsed addresses. validateHubListen: {host, port, proto} is accepted as given (ok: true) or refused HUB_INVALID (ok: false); a port that is not a JSON integer 0-65535 is refused, and proto must be one of addr.PROTOS exactly (a missing proto is refused). parseAddress: a connection address `input` is refused (ok: false) or parsed (ok: true) into {proto, tls, host (unbracketed), port, path}, and `address` is its one normalized spelling (formatAddress): host:port as before, or ws:// / wss:// with a lowercased scheme and host, the port only when it is not the scheme's default (80 / 443), the path as given ('/' when absent), the query as given. Query: `ws[s]://host[/path]?query` carries `query` (the raw text after '?', percent-escapes and case kept; null when absent, and on every host:port address); without a path the resource is '/', so `wss://host?q` is spelled `wss://host/?q`. The query is one or more RFC 3986 query characters (unreserved, sub-delims, ':', '@', '/', '?', valid %XX). Refused: an empty query (`?` alone), a fragment (with or without a query), a space, a non-ASCII character, '[', ']', '#' or a bad % escape in the query, and a query on host:port. Credentials: `ws[s]://user:password@host…` carries `auth` {user, password} (percent-decoded; null when absent, and on every host:port address); the userinfo is spelled once (every byte outside unreserved and sub-delims, plus ':' in the password, as uppercase %XX). Refused: no ':', an empty user or password, a decoded user containing ':', a decoded control character, an invalid UTF-8 escape, a second '@', a raw '/', '?', '#' or space, any non-ASCII character, and userinfo on host:port. Scheme `wss+insecure://` (a wss:// connection whose TLS certificate is not verified) parses with tls true and `insecure` true, spelled with that lowercase scheme and port default 443; every other address has `insecure` false (a vector without the field means false), and the flag is no part of a target's identity. Refused: `+insecure` on any scheme but wss (`ws+insecure://`, `https+insecure://`) or without `//`.",
  "isHost": [
   {
    "host": "127.0.0.1",
@@ -1075,6 +1075,67 @@
   },
   {
    "input": "ws://u:p@h.example:0/",
+   "ok": false
+  },
+  {
+   "input": "WSS+insecure://h.example",
+   "ok": true,
+   "address": "wss+insecure://h.example/",
+   "proto": "ws",
+   "tls": true,
+   "insecure": true,
+   "host": "h.example",
+   "port": 443,
+   "path": "/"
+  },
+  {
+   "input": "WSS+Insecure://h.example:443/x",
+   "ok": true,
+   "address": "wss+insecure://h.example/x",
+   "proto": "ws",
+   "tls": true,
+   "insecure": true,
+   "host": "h.example",
+   "port": 443,
+   "path": "/x"
+  },
+  {
+   "input": "wss+insecure://h.example:8443",
+   "ok": true,
+   "address": "wss+insecure://h.example:8443/",
+   "proto": "ws",
+   "tls": true,
+   "insecure": true,
+   "host": "h.example",
+   "port": 8443,
+   "path": "/"
+  },
+  {
+   "input": "wss+insecure://u:p%40w@h.example/?t=a",
+   "ok": true,
+   "address": "wss+insecure://u:p%40w@h.example/?t=a",
+   "proto": "ws",
+   "tls": true,
+   "insecure": true,
+   "host": "h.example",
+   "port": 443,
+   "path": "/",
+   "query": "t=a",
+   "auth": {
+    "user": "u",
+    "password": "p@w"
+   }
+  },
+  {
+   "input": "ws+insecure://h.example/",
+   "ok": false
+  },
+  {
+   "input": "https+insecure://h.example/",
+   "ok": false
+  },
+  {
+   "input": "wss+insecure:h.example",
    "ok": false
   }
  ]

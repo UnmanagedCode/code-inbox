@@ -24,8 +24,13 @@ const STATE: Record<ConnectionView['state'], string> = {
   stopped: 'stopped',
 };
 
-// One connection's row: its address, what answered there, its state, who it reached and why it is down.
-function ConnectionRow({ c, busy, onRemove }: { c: ConnectionView; busy: boolean; onRemove: () => void }) {
+const INSECURE = 'wss+insecure://';
+// An address with its certificate verification on (wss://) or off (wss+insecure://); shown addresses are normalized.
+const setVerify = (address: string, verify: boolean) => (verify ? address.replace(INSECURE, 'wss://') : address.replace(/^wss:\/\//, INSECURE));
+
+// One connection's row: its address, what answered there, its state, who it reached and why it is down. A `wss+insecure://`
+// row warns that its certificate is not checked and offers to verify it; a row that failed verification offers not to.
+function ConnectionRow({ c, busy, onRemove, onSetVerify }: { c: ConnectionView; busy: boolean; onRemove: () => void; onSetVerify: (verify: boolean) => void }) {
   const peers = c.peers.map((p) => p.name ?? short(p.fp)).join(', ');
   const summary = [
     KIND[c.kind ?? ''] ?? 'detecting',
@@ -33,9 +38,13 @@ function ConnectionRow({ c, busy, onRemove }: { c: ConnectionView; busy: boolean
     ...(peers ? [peers] : []),
     ...(c.error ? [`${c.error.code}: ${c.error.message}`] : []),
   ].join(' · ');
+  const unverified = c.address.startsWith(INSECURE);
   return (
     <li className="row">
       <span className="grow"><span className="mono">{c.address}</span> <span role="status" aria-label={`Connection ${c.address}`} className="muted">{summary}</span></span>
+      {unverified && <p role="note" aria-label={`Certificate not verified ${c.address}`} className="warning">The certificate is not checked: whoever intercepts this connection can read its traffic and the address&apos;s password or token.</p>}
+      {unverified && <button type="button" disabled={busy} onClick={() => onSetVerify(true)}>Verify certificate</button>}
+      {c.error?.code === 'TLS_UNTRUSTED' && <button type="button" disabled={busy} onClick={() => onSetVerify(false)}>Don&apos;t verify certificate</button>}
       <button type="button" disabled={busy} onClick={onRemove}>Remove</button>
     </li>
   );
@@ -111,12 +120,18 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
           {t.kind === 'network' && t.connections.length > 0 ? (
             <ul className="list" aria-label="Connections">
               {t.connections.map((c) => (
-                <ConnectionRow key={c.address} c={c} busy={busy} onRemove={() => void run(() => api.setNetwork({ listen: savedListen(), connections: saved.filter((a) => a !== c.address) }))} />
+                <ConnectionRow
+                  key={c.address}
+                  c={c}
+                  busy={busy}
+                  onRemove={() => void run(() => api.setNetwork({ listen: savedListen(), connections: saved.filter((a) => a !== c.address) }))}
+                  onSetVerify={(verify) => void run(() => api.setNetwork({ listen: savedListen(), connections: saved.map((a) => (a === c.address ? setVerify(a, verify) : a)) }))}
+                />
               ))}
             </ul>
           ) : <p className="muted">No connection yet.</p>}
           <form className="row" onSubmit={(e) => { e.preventDefault(); void run(async () => { await api.setNetwork({ listen: savedListen(), connections: [...saved, address.trim()] }); setAddress(''); }); }}>
-            <label className="grow stack"><span>Connect to</span><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="host:port, ws://… or wss://… of a peer's listener or a hub" /></label>
+            <label className="grow stack"><span>Connect to</span><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="host:port, ws://…, wss://… or wss+insecure://… of a peer's listener or a hub" /></label>
             <button type="submit" disabled={busy || !address.trim()}>Add</button>
           </form>
           <ul role="note" aria-label="Network notes" className="muted">
