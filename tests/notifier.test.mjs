@@ -97,8 +97,9 @@ test('a default operator without a conductor spawns, titles, then sends one firs
   assert.deepEqual(s.cc.state.spawns, [{ project: '.conduct', role: 'conductor', mode: 'bypassPermissions' }]);
   assert.deepEqual(s.cc.state.titles, [{ sessionId: 'N1', title: 'alpha' }]);
   assert.equal(s.cc.state.prompts.length, 1);
-  const [{ sessionId, text }] = s.cc.state.prompts;
+  const [{ sessionId, text, plugin }] = s.cc.state.prompts;
   assert.equal(sessionId, 'N1');
+  assert.equal(plugin, 'code-inbox', 'cc records the mail prompt as the plugin\'s, not the user\'s');
   assert.ok(text.startsWith(`${START}\n\n[code-inbox] New mail: `), text);
   assert.match(text, /2 from bob \[[0-9a-f]{16}\]/);
   assert.equal(text.includes('SENTINEL'), false, 'no body in the prompt');
@@ -573,6 +574,7 @@ test('activating an operator with no conductor and no mail spawns, titles and se
   assert.deepEqual(out, { operatorId: op.id, sessionId: 'N1', spawned: true, prompted: true, count: 0 });
   const [{ text }] = s.cc.state.prompts;
   assert.ok(text.startsWith(`${START}\n\n[code-inbox] Activated`), text);
+  assert.equal(s.cc.state.prompts[0].plugin, 'code-inbox');
   assert.ok(text.includes(`(${s.P.slice(0, 8)})`) && text.includes(`(${s.T.slice(0, 8)})`), text);
   assert.match(text, /untrusted/);
   assert.equal(text.includes('SENTINEL'), false);
