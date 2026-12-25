@@ -183,6 +183,7 @@ Every agent of the install is offered every tool in `conductor.plugin.json` (`au
   - To the operator's remembered conductor when cc lists it live (any status except exited or crashed), whatever it is doing: into a busy conductor the prompt steers its turn.
   - Without one, the plugin starts a conductor (a normal top-level `.conduct` session, archived on exit), sets its title to the operator's name, then sends ONE first prompt: the notification text, preceded by the start prompt and a blank line when the start prompt is non-empty. The session id is remembered before the title and prompt, so a failure after the spawn is retried on the same conductor at the step it missed; a refused first prompt is re-sent with the start prompt.
   - Later prompts carry only the notification text.
+  - cc shows each prompt as from the plugin `code-inbox`, not from the user, and a question or plan waiting for the user stays open. A cc without `send_prompt`'s `plugin` argument refuses the prompt; there is no fallback.
   - A refused or failed step is retried every `NOTIFY_RETRY_MS`, with its reason shown on the operator.
 - **Activate:** a human's Activate on an operator row runs this same delivery path ([Operators](#operators)).
 - **A missing conductor:** one that is exited, crashed or unlisted is waited for during the first `NOTIFY_SPAWN_GRACE_MS` after the backend starts (cc restores its sessions after booting); after that a new one replaces it. The spawn request has a `NOTIFY_SPAWN_TIMEOUT_MS` deadline.

@@ -62,7 +62,7 @@ export function createCc({ env = process.env, timeoutMs = CC_TIMEOUT_MS, log = c
 
     // send_prompt through the anonymous REST alias. Resolves {delivered:true} or {delivered:false, code, reason}.
     async sendPrompt(sessionId, text) {
-      const r = await ccFetch('CONDUCTOR_MCP_URL', '/tools/send_prompt', { method: 'POST', body: { sessionId, text } });
+      const r = await ccFetch('CONDUCTOR_MCP_URL', '/tools/send_prompt', { method: 'POST', body: { sessionId, text, plugin: 'code-inbox' } });
       const j = r.json && typeof r.json === 'object' ? r.json : {};
       if (r.status === 200 && j.ok !== false && !('code' in j) && !('error' in j)) return { delivered: true };
       return { delivered: false, code: j.code ?? `HTTP_${r.status}`, reason: j.reason ?? j.error ?? null };
