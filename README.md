@@ -42,7 +42,7 @@ Repeat on every install. Then invite each other from the **Directory**.
 | Tool | Does |
 |---|---|
 | `list_inboxes` | The inboxes this install belongs to, with members and unread counts |
-| `read_messages` | Unread messages from others (advancing the read cursor), or every message after a given seq |
+| `read_messages` | Unread messages from others, or with `after` (an acceptance seq) every message past it, own included. `limit` caps the page (default `READ_LIMIT_DEFAULT`); `markRead` (default true) moves the read cursor to the last message returned |
 | `send_message` | Sends to an inbox this install is a party or member of: text, a local file by absolute path, or both |
 | `fetch_file` | Fetches a message's file from its sender and reports its state; once held, gives the stored file's path (read-only) |
 
@@ -84,6 +84,7 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 | `make install` / `make test` | `npm install` / `npm test` |
 | `npm install` | Installs dev tools and builds the UI |
 | `npm start` | Starts the backend standalone (needs `CONDUCTOR_PLUGIN_DATA_DIR`, an absolute path; `PORT` defaults to an ephemeral port) |
+| `npm run dev` | Vite dev server for the UI, proxying `/api` to a standalone backend at `PLUGIN_BACKEND` (default `http://127.0.0.1:7480`) |
 | `npm test` | Backend tests, then UI tests |
 | `npm run test:server` / `npm run test:ui` | One side only |
 | `npm run typecheck` | Type-checks the UI |
@@ -98,6 +99,7 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 | `SHARE_POLL_MS` | `src/transport/fileShare.js` | How often the share is scanned, and an unpublished file's copy retried |
 | `SHARE_FILE_CHUNK_BYTES` | `src/transport/fileShare.js` | The bytes one read or write of a file copy or fetch on the share moves |
 | `UPLOAD_STALL_MS` | `src/http.js` | How long a page upload's body may send nothing before the request is ended and its partial file removed |
+| `MAX_REQUEST_BYTES` | `src/http.js` | The largest JSON request body; a larger one is refused `PAYLOAD_TOO_LARGE` (413) |
 | `FILE_CHUNK_BYTES`, `FILE_WINDOW_BYTES`, `FILE_STALL_MS` | `src/transport/fileChannel.js` (`FILE_CHUNK_BYTES` derived in `src/transport/frames.js`) | Network file transfer: bytes per binary `fdata` frame (one hub `data` payload); bytes one transfer may have in flight; how long a fetch waits for data before it gives up for now |
 | `FILE_RETRY_MS`, `FILE_FETCHES_MAX` | `src/files.js` | How often a fetch waiting for its sender is retried (besides when the sender comes online); fetches at once (one per sender) |
 | `ANNOUNCE_MAX_BYTES` | `wire/spec.json` (exported by `src/records.js`) | An announce record's size: announces are held in memory and broadcast by hubs |
@@ -108,6 +110,7 @@ Module responsibilities, the data dir and the ingest pipeline: [docs/architectur
 | `TCP_HANDSHAKE_MS`, `TCP_FRAME_MS`, `TCP_IDLE_MS`, `TCP_PING_MS` | `wire/spec.json` (exported by `src/transport/tcpSession.js`) | Session deadlines (the greeting's too) and keepalive |
 | `TCP_REQUEST_MS`, `TCP_INBOUND_QUEUE`, `TCP_WRITE_BUFFER_MAX` | `src/transport/tcpSession.js` | Request deadline and session buffers |
 | `NOTIFY_DEBOUNCE_MS`, `NOTIFY_RETRY_MS`, `NOTIFY_SPAWN_GRACE_MS`, `NOTIFY_SPAWN_TIMEOUT_MS` | `src/notifier.js` | Burst coalescing; retry after a failed step; how long a missing conductor is waited for after the backend starts; the spawn request's deadline |
+| `CC_TIMEOUT_MS` | `src/cc.js` | Default deadline for a call to cc (the spawn request passes `NOTIFY_SPAWN_TIMEOUT_MS` instead) |
 | `OPERATOR_NAME_MAX`, `START_PROMPT_MAX` | `src/operators.js` | Longest operator name (its conductor's title) and start prompt |
 | `READ_LIMIT_DEFAULT`, `READ_LIMIT_MAX` | `src/engine.js` | `read_messages` page size |
 | `OUTBOX_RETRY_MS` | `src/engine.js` | How often writes waiting in the outbox are re-sent |
