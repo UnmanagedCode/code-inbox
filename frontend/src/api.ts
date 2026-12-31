@@ -1,3 +1,4 @@
+import { HUB } from './hubFacts';
 import type { ActivateResult, FileState, Message, OperatorView, Session, State } from './types';
 
 // A refused request: `code` is the backend's machine code (e.g. NOT_MEMBER), when it sent one.
@@ -56,6 +57,9 @@ export const api = {
 
 // Where a held file downloads from (relative, like every URL here).
 export const fileUrl = (inbox: string, msg: string) => `api/inboxes/${seg(inbox)}/messages/${seg(msg)}/file`;
+
+// Where a single-file hub downloads from: build-time names only.
+export const hubFileUrl = (kind: 'node' | 'python') => `assets/${HUB.files[kind]}`;
 
 export interface SentFile { id: string; inbox: string; file: { name: string; size: number; sha256: string } }
 

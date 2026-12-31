@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TransportPanel, isLoopback } from './TransportPanel';
+import { HUB } from '../hubFacts';
 import type { ConnectionView, State, TransportView } from '../types';
 
 const NONE: TransportView = { kind: null, configured: false, dir: null, listen: null, listening: null, connections: [], card: null, error: null, outboxError: null };
@@ -175,5 +176,26 @@ describe('TransportPanel', () => {
     expect(screen.queryByRole('note', { name: 'Network notes' })).toBeNull();
     fireEvent.click(screen.getByRole('radio', { name: 'Network' }));
     expect(screen.getByRole('note', { name: 'Network notes' })).toBeTruthy();
+  });
+
+  // Invariant: running a hub is offered with network mode only; the dialog exists from the click until Close.
+  it('offers Run a hub only for Network, and opens and closes its dialog', async () => {
+    render(<TransportPanel state={stateWith()} refresh={() => {}} />);
+    const entry = () => screen.queryByRole('button', { name: /Run a hub/ });
+    expect(entry()).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Network' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(entry()!);
+    expect(screen.getByRole('dialog', { name: 'Run a hub' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  // Invariant: the port this install's listener takes, saved or bound, is not offered to the hub.
+  it('keeps the hub off this install\'s own listener port', () => {
+    const at = (port: number) => ({ host: '127.0.0.1', port });
+    render(<TransportPanel state={network({ listen: at(HUB.port), listening: at(HUB.port + 1) })} refresh={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /Run a hub/ }));
+    expect(screen.getByRole('button', { name: `Copy 127.0.0.1:${HUB.port + 2}` })).toBeTruthy();
   });
 });

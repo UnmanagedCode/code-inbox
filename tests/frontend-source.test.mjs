@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { nodeHub, pythonHub } from '../scripts/hubFiles.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 const srcDir = path.join(root, 'frontend', 'src');
@@ -17,9 +18,10 @@ const BANNED = [
   { name: 'document.write', re: /document\s*\.\s*write(ln)?\s*\(/, sample: 'document.write(x)' },
   { name: 'eval / new Function', re: /\beval\s*\(|new\s+Function\s*\(/, sample: 'new Function("x")' },
   { name: 'srcDoc', re: /\bsrcDoc\b/, sample: '<iframe srcDoc={x} />' },
-  // One built href is allowed: `href={fileUrl(...)}`, a file's download link. fileUrl (api.ts) joins the relative
+  // Two built hrefs are allowed. `href={fileUrl(...)}`, a file's download link: fileUrl (api.ts) joins the relative
   // route with the inbox and message ids, each percent-encoded, so no peer-chosen text reaches the URL.
-  { name: 'built href/src/style attribute', re: /\b(href|src|style)=\{(?!fileUrl\()/, sample: '<a href={x} />' },
+  // `href={hubFileUrl(...)}`, a hub file's download link: it is made of build-time names only, no peer text.
+  { name: 'built href/src/style attribute', re: /\b(href|src|style)=\{(?!(?:fileUrl|hubFileUrl)\()/, sample: '<a href={x} />' },
   { name: 'setAttribute href/src/style', re: /setAttribute\(\s*['"](href|src|style|srcdoc)['"]/i, sample: 'el.setAttribute("href", x)' },
   { name: 'javascript: URL', re: /javascript:/i, sample: 'const u = "javascript:alert(1)"' },
   { name: 'location.hash', re: /location\.hash|\.hash\s*=/, sample: 'location.hash = "x"' },
@@ -30,6 +32,7 @@ const ROOT_RELATIVE = /(['"`])\/[A-Za-z_]/;
 test('the scan patterns match their own samples', () => {
   for (const b of BANNED) assert.match(b.sample, b.re, b.name);
   assert.doesNotMatch('<a href={fileUrl(inbox, msg)} />', BANNED.find((b) => b.name === 'built href/src/style attribute').re);
+  assert.doesNotMatch('<a href={hubFileUrl(kind)} />', BANNED.find((b) => b.name === 'built href/src/style attribute').re);
   assert.match('<a href={file.name} />', BANNED.find((b) => b.name === 'built href/src/style attribute').re);
   assert.match("fetch('/api/x')", ROOT_RELATIVE);
   assert.doesNotMatch("fetch('api/x')", ROOT_RELATIVE);
@@ -68,4 +71,14 @@ test('the built dist/index.html references only relative assets plus the host UR
   assert.ok(html.indexOf(HOST_URLS[0]) < html.indexOf('<script type="module"'), 'the bridge script is first');
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/, 'no inline scripts');
   assert.doesNotMatch(html, /\sstyle="/, 'no inline style attributes');
+});
+
+// Invariant: the build puts both hub files where the page links them, each exactly what the generator makes now.
+test('the built dist/assets holds both hub files', async () => {
+  const assets = path.join(root, 'frontend', 'dist', 'assets');
+  for (const [name, source] of [['code-inbox-hub.mjs', await nodeHub()], ['code-inbox-hub.py', pythonHub()]]) {
+    const file = path.join(assets, name);
+    assert.ok(fs.existsSync(file), `${name} is missing: run \`npm run prepare\``);
+    assert.equal(fs.readFileSync(file, 'utf8'), source, `${name} is stale: run \`npm run prepare\``);
+  }
 });

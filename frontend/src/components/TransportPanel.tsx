@@ -3,6 +3,7 @@ import { api } from '../api';
 import { short } from '../format';
 import type { ConnectionView, State } from '../types';
 import { useAction } from '../useAction';
+import { HubDialog } from './HubDialog';
 import { Panel } from './Panel';
 
 type Kind = 'file-share' | 'network';
@@ -62,6 +63,7 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
   const [port, setPort] = useState(t.listen ? String(t.listen.port) : '');
   const [proto, setProto] = useState<Proto>(t.listen?.proto ?? 'tcp');
   const [address, setAddress] = useState('');
+  const [hubOpen, setHubOpen] = useState(false);
   const { busy, error, run } = useAction(refresh);
   const h = host.trim();
   const exposed = listenOn && !isLoopback(h);
@@ -134,6 +136,8 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
             <label className="grow stack"><span>Connect to</span><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="host:port, ws://…, wss://… or wss+insecure://… of a peer's listener or a hub" /></label>
             <button type="submit" disabled={busy || !address.trim()}>Add</button>
           </form>
+          <button type="button" data-variant="link" onClick={() => setHubOpen(true)}>Can&apos;t reach each other directly? Run a hub</button>
+          {hubOpen && <HubDialog taken={[t.listen, t.listening].flatMap((l) => (l ? [l.port] : []))} onClose={() => setHubOpen(false)} />}
           <ul role="note" aria-label="Network notes" className="muted">
             <li>A connection carries no identity: whoever proves a key at that address, a peer or a hub, becomes reachable.</li>
             <li>A hub reads every record it relays and sees who talks to whom; everyone on a hub sees every other client&apos;s name and when it is online.</li>

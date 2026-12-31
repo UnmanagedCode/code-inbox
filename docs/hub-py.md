@@ -8,7 +8,8 @@ A second implementation of the hub ([hub.md](hub.md)) in Python: the same wire p
 |---|---|
 | Setup | `make setup-py`: creates `hub-py/.venv` (needs `python3` with the venv module; Debian/Ubuntu: `python3-venv`) and runs `pip install -e hub-py` (needs network for `cryptography`). It first checks the interpreter (`PYTHON`, default `python3`) against `requires-python` in `pyproject.toml` and stops with both versions named when it is older; only the `>=X.Y` form is read |
 | Run | `make hub-py [HUB_HOST=H] [HUB_PORT=P] [HUB_PROTO=ws]`, or `hub-py/.venv/bin/python -m code_inbox_hub [--host HOST] [--port PORT] [--proto PROTO]`. `make hub-py` without the venv exits 1 with "run make setup-py" |
-| Flags, defaults, refusals, output, signals, exit codes | Exactly `hub.js`'s ([hub.md → Running the hub](hub.md#running-the-hub)); pinned by `wire/vectors/cli.json` against both CLIs. The usage text's first line names `python -m code_inbox_hub`. The argument parser is hand-written to mirror `util.parseArgs` in strict mode (no abbreviations, no short options, no positionals; `argparse` allows all three) |
+| Flags, defaults, refusals, output, signals, exit codes | Exactly `hub.js`'s ([hub.md → Running the hub](hub.md#running-the-hub)); pinned by `wire/vectors/cli.json` against both CLIs. The usage text's first line names `python -m code_inbox_hub` (from the single file: `python3 <file name>`). The argument parser is hand-written to mirror `util.parseArgs` in strict mode (no abbreviations, no short options, no positionals; `argparse` allows all three) |
+| Single file | `python3 code-inbox-hub.py [flags]`: no checkout and no install, only a Python and a `cryptography` that meet `pyproject.toml` ([Packaging](#packaging)) |
 | Listen failure | Message on stderr, exit 1 (as Node's unhandled rejection) |
 | Platforms | Linux and macOS. The CLI runs on `asyncio.Runner(loop_factory=asyncio.SelectorEventLoop)` and `signal.signal` + `call_soon_threadsafe` |
 
@@ -16,6 +17,8 @@ A second implementation of the hub ([hub.md](hub.md)) in Python: the same wire p
 
 - `hub-py/pyproject.toml` is the single source for the minimum Python (`requires-python`) and the one dependency (`cryptography`, for Ed25519). The Makefile reads the minimum from it and repeats neither.
 - `code_inbox_hub/wire.py` finds `wire/spec.json` relative to its own file, so the package runs from a checkout (the editable install), not from a wheel. `hub-py/tests/` is not packaged.
+- **Single file** (`code-inbox-hub.py`): `pythonHub()` in `scripts/hubFiles.mjs` generates it at UI build: a header (`MIN_PYTHON` and `MIN_CRYPTOGRAPHY` from `pyproject.toml`, `REQUIREMENT`, and `FILES`, every `code_inbox_hub/*.py` as string literals, the spec embedded in `wire.py`), then `hub-py/single_file.py` verbatim. It needs no Node module, only `node` to build.
+- `single_file.py` refuses, on stderr with exit 1 (exit 2 stays usage): a Python older than `MIN_PYTHON` (names the interpreter and its version); a `cryptography` that is missing, older than `MIN_CRYPTOGRAPHY` or does not load (gives that interpreter's `pip install` command). Then it imports `FILES` from memory through a finder first on `sys.meta_path`, so an installed `code_inbox_hub` is never used. It must parse on an old Python: its header comment lists what that rules out.
 - `hub-py/.venv/`, `__pycache__/` and `*.egg-info/` are git-ignored.
 
 ## Modules
@@ -33,7 +36,9 @@ A second implementation of the hub ([hub.md](hub.md)) in Python: the same wire p
 | `ws.py` | the server half of `src/transport/ws.js` | `parse_upgrade_request`, `upgrade_response`, `refusal`, `ws_accept`, `WsDecoder` (masked input required), `encode_ws_frame` / `encode_ws_write` (unmasked), `WsLinkSocket` ([Write path](#write-path-netiolinksocket)). Standard library only. Unmasking is one big-int XOR (`unmask`: `int.from_bytes` of the payload XOR the repeated key), at C speed: a per-byte loop would take minutes per GiB |
 | `hubconn.py` | `createHubConn`, hub role | Same phases, deadlines and `onData` loop; teardown runs synchronously inside `close()` / `destroy()`. A `FrameError` closes the link with its code, any other exception destroys it; nothing is logged per connection |
 | `hub.py` | `createHub`, `HUB_LIMITS` | `create_hub(host, port, proto, limits, create_server)` (`proto` `ws`: each accepted link under `WsLinkSocket`) → `listen()` (async), `close()` (callable from outside the loop, as in Node), `stats()`. `limits` keys are Node's `HUB_LIMITS` names (camelCase); an unknown key raises. `stats()` has the same keys as Node's |
-| `__main__.py` | `hub.js` | Thin wiring |
+| `__main__.py` | `hub.js` | Thin wiring: `run(prog)`, `prog` being what the usage line names |
+
+`hub-py/single_file.py` is not part of the package: it is the single file's entry code ([Packaging](#packaging)).
 
 ## Write path (`netio.LinkSocket`)
 
@@ -77,6 +82,7 @@ The wire format is defined by what Node accepts; `jsjson.py` and the readers abo
 | `tests/hubWs.test.mjs` | both hubs with `--proto ws`: registration, roster and messages; the same refusal status from both; per-stream back-pressure over WebSocket |
 | `tests/hub.test.mjs` | every hub-server invariant on both hubs, as two subtests (`node`, `py`) per title |
 | `tests/pyhubCli.test.mjs` | `wire/vectors/cli.json` and the listening line, stderr, warning, signals and a real registration, against both CLIs |
+| `tests/hubFilePy.test.mjs` | the generated `code-inbox-hub.py`, alone in a temp folder: the CLI suite of `tests/pyhubCli.test.mjs` (`tests/hubCliSuite.mjs`), two installs exchanging a message through it over tcp and ws, a decoy `code_inbox_hub` never imported, each refusal, parsing as Python 3.7, and the requirement forms `hubFacts` accepts |
 | `tests/makefilePy.test.mjs` | the `setup-py` / `hub-py` / `test-py` targets (dry runs and refusals; never the network) |
 
 Run: `make test-py` (the Python unit tests, then the Node suites above with `CODE_INBOX_REQUIRE_PYHUB=1`). `npm test` also runs the py subtests when the venv exists.
@@ -94,4 +100,4 @@ Run: `make test-py` (the Python unit tests, then the Node suites above with `COD
 - **Windows is untested.** The hub drives sockets through `add_reader` / `add_writer`, which needs a selector loop.
 - **EOF teardown timing** differs by a loop turn from Node's ([Write path](#write-path-netiolinksocket)).
 - **A zone-qualified loopback host does not bind.** `--host '::1%eth0'` exits 1 on the Python hub (`getaddrinfo` refuses it), where `hub.js` binds it. A zoned host such as `fe80::…%<iface>` binds on both. The Python hub's extra strictness fails closed.
-- Runs from a checkout only (it reads `wire/spec.json` beside the package).
+- The package runs from a checkout only (it reads `wire/spec.json` beside itself); the [single file](#packaging) carries the spec and runs anywhere.

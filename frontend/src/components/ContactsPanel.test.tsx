@@ -36,6 +36,14 @@ describe('ContactsPanel', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(CARD));
   });
 
+  // Invariant: where the browser offers no clipboard (outside a secure context), Copy says it failed instead of throwing.
+  it('without a clipboard, Copy says it failed', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    render(<ContactsPanel state={tcp()} refresh={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect((await screen.findByRole('status')).textContent).toContain('Copying failed');
+  });
+
   // Invariant: with no card yet there is nothing to copy.
   it('without a card, Copy is disabled', () => {
     render(<ContactsPanel state={tcp({ card: null })} refresh={() => {}} />);

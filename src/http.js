@@ -96,10 +96,11 @@ function readJsonBody(req) {
   });
 }
 
-const TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
-const SERVED_NAME = /^assets\/[A-Za-z0-9._-]+\.(js|css|svg|woff2)$/;
+const TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.mjs': 'application/octet-stream', '.py': 'application/octet-stream' };
+const SERVED_NAME = /^assets\/[A-Za-z0-9._-]+\.(js|css|svg|woff2|mjs|py)$/;
 
-// Only the built shell and its hashed assets are served; the host's pluginBridge.js and pluginTheme.css are
+// Only the built shell and its assets are served (.mjs and .py are the hub downloads: octet-stream, so the page only
+// saves them); the host's pluginBridge.js and pluginTheme.css are
 // cc's to serve and answer 404 here.
 async function serveStatic(res, distDir, urlPath) {
   const rel = urlPath === '/' || urlPath === '/index.html' ? 'index.html' : urlPath.replace(/^\//, '');
