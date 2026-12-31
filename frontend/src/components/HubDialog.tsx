@@ -9,17 +9,19 @@ type Runtime = 'node' | 'python';
 const RUN: Record<Runtime, string> = { node: `node ${HUB.files.node}`, python: `hub-venv/bin/python3 ${HUB.files.python}` };
 
 function Command({ text }: { text: string }) {
+  const shown = useRef<HTMLElement>(null);
   return (
     <div className="command">
-      <code className="mono">{text}</code>
-      <CopyButton text={text} label={`Copy ${text}`} />
+      <code ref={shown} className="mono">{text}</code>
+      <CopyButton text={text} shown={shown} label={`Copy ${text}`} />
     </div>
   );
 }
 
 // How to get a hub, run it and connect to it. A native modal <dialog>: it traps focus, closes on Esc and gives focus
-// back. `taken` are ports this install already listens on, which the hub is kept off.
-export function HubDialog({ taken, onClose }: { taken: number[]; onClose: () => void }) {
+// back. `taken` are ports this install already listens on, which the hub is kept off; `announced` is whether this install
+// has pressed Announce (an install is listed in others' Directory only once it has).
+export function HubDialog({ taken, announced, onClose }: { taken: number[]; announced: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const title = useId();
   const [runtime, setRuntime] = useState<Runtime>('node');
@@ -83,6 +85,11 @@ export function HubDialog({ taken, onClose }: { taken: number[]; onClose: () => 
           <li>Same network: the IP address of the machine running the hub, followed by <code className="mono">:{port}</code>.</li>
           <li>Tunnel: the https:// address the tunnel shows, with https changed to wss. A cloudflared address made this way changes every time you start it.</li>
         </ul>
+        <p role="note" aria-label="Announce step">
+          {announced
+            ? 'Then, on every other install, under Identity, press Save name and Announce, or it won\'t show in your Directory.'
+            : 'Then, on every install, under Identity, press Save name and Announce, or the others\' Directory won\'t list it.'}
+        </p>
 
         <h3>Limits</h3>
         <ul>

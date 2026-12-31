@@ -5,7 +5,7 @@ import { HUB } from '../hubFacts';
 import type { ConnectionView, State, TransportView } from '../types';
 
 const NONE: TransportView = { kind: null, configured: false, dir: null, listen: null, listening: null, connections: [], card: null, error: null, outboxError: null };
-const stateWith = (transport: Partial<TransportView> = {}, outbox = 0) => ({ transport: { ...NONE, ...transport }, diagnostics: { outbox } }) as unknown as State;
+const stateWith = (transport: Partial<TransportView> = {}, outbox = 0) => ({ transport: { ...NONE, ...transport }, identity: { announcedName: null }, diagnostics: { outbox } }) as unknown as State;
 const row = (address: string, c: Partial<ConnectionView> = {}): ConnectionView => ({ address, kind: null, state: 'connecting', peers: [], error: null, ...c });
 const network = (t: Partial<TransportView> = {}) => stateWith({ kind: 'network', configured: true, listen: { host: '127.0.0.1', port: 47821 }, ...t });
 

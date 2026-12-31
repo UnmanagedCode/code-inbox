@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api } from '../api';
 import { short } from '../format';
 import type { State } from '../types';
@@ -13,13 +13,14 @@ export function ContactsPanel({ state, refresh }: { state: State; refresh: () =>
   const [text, setText] = useState('');
   const [imported, setImported] = useState<string | null>(null);
   const { busy, error, run } = useAction(refresh);
+  const shownCard = useRef<HTMLTextAreaElement>(null);
   return (
     <Panel title="Contacts">
       <h3>Your contact card</h3>
-      {card && <textarea readOnly aria-label="Your contact card" className="mono" rows={3} value={card} />}
+      {card && <textarea ref={shownCard} readOnly aria-label="Your contact card" className="mono" rows={3} value={card} />}
       {!card && <p className="muted">Announce to create your card.</p>}
       <div className="row">
-        <CopyButton text={card ?? ''} disabled={!card} />
+        <CopyButton text={card ?? ''} shown={shownCard} disabled={!card} />
       </div>
       <h3>Import a contact card</h3>
       <p className="muted">A card says who someone is, not where they are: add a connection (Transport) to reach them.</p>

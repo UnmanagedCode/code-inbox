@@ -137,7 +137,7 @@ export function TransportPanel({ state, refresh }: { state: State; refresh: () =
             <button type="submit" disabled={busy || !address.trim()}>Add</button>
           </form>
           <button type="button" data-variant="link" onClick={() => setHubOpen(true)}>Can&apos;t reach each other directly? Run a hub</button>
-          {hubOpen && <HubDialog taken={[t.listen, t.listening].flatMap((l) => (l ? [l.port] : []))} onClose={() => setHubOpen(false)} />}
+          {hubOpen && <HubDialog taken={[t.listen, t.listening].flatMap((l) => (l ? [l.port] : []))} announced={state.identity.announcedName !== null} onClose={() => setHubOpen(false)} />}
           <ul role="note" aria-label="Network notes" className="muted">
             <li>A connection carries no identity: whoever proves a key at that address, a peer or a hub, becomes reachable.</li>
             <li>A hub reads every record it relays and sees who talks to whom; everyone on a hub sees every other client&apos;s name and when it is online.</li>

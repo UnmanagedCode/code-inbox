@@ -78,6 +78,16 @@ test('it refuses a cryptography older than required', opts, () => {
   assert.ok(err.includes(`${PYTHON} -m pip install --upgrade 'cryptography>=42'`), err);
 });
 
+test('it refuses a cryptography that does not load', opts, () => {
+  const PYTHONPATH = onPath({
+    'cryptography/__init__.py': '__version__ = "99.0"\n',
+    'cryptography/hazmat/__init__.py': 'raise ImportError("the native module is broken")\n',
+  });
+  const err = refused(python([NAME], { PYTHONPATH }));
+  assert.match(err, /it does not load \(the native module is broken\)/);
+  assert.ok(err.includes(`${PYTHON} -m pip install --upgrade 'cryptography>=42'`), err);
+});
+
 // Invariant: a Python below the required version is refused by name, before anything else is loaded.
 test('it refuses an older Python than required', opts, () => {
   const pyproject = '[project]\nrequires-python = ">=99.0"\ndependencies = ["cryptography>=42"]\n';

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { HUB } from '../hubFacts';
 import { HubDialog } from './HubDialog';
 
-const open = (taken: number[] = []) => render(<HubDialog taken={taken} onClose={() => {}} />);
+const open = (taken: number[] = [], announced = false) => render(<HubDialog taken={taken} announced={announced} onClose={() => {}} />);
 // Every command the dialog offers, as its Copy button names it.
 const copies = () => screen.getAllByRole('button', { name: /^Copy / });
 const commands = () => copies().map((b) => b.getAttribute('aria-label')!.slice('Copy '.length));
@@ -72,6 +72,29 @@ describe('HubDialog', () => {
       expect(text()).toContain(`followed by :${port}`);
       expect(text()).not.toContain(String(HUB.port));
     }
+  });
+
+  // Invariant: the announce step is asked of this install only while it has not announced; the others' is always named.
+  it('asks for Announce under Identity, of this install only until it has announced', () => {
+    const step = () => screen.getByRole('note', { name: 'Announce step' }).textContent ?? '';
+    const { unmount } = open([], false);
+    expect(step()).toMatch(/every install.*Identity.*Save name.*Announce/);
+    unmount();
+    open([], true);
+    expect(step()).toMatch(/every other install.*Identity.*Save name.*Announce/);
+    expect(step()).not.toMatch(/every install/);
+  });
+
+  // Invariant: without a clipboard API, the command shown is what gets selected and copied.
+  it('without a clipboard, Copy selects the command and copies the selection', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    const copied: string[] = [];
+    document.execCommand = vi.fn(() => { copied.push(String(window.getSelection())); return true; });
+    open();
+    const command = `node ${HUB.files.node}`;
+    fireEvent.click(screen.getByRole('button', { name: `Copy ${command}` }));
+    expect((await screen.findByRole('status')).textContent).toBe('Copied.');
+    expect(copied).toEqual([command]);
   });
 
   // Invariant: the dialog says what trusting a hub means.

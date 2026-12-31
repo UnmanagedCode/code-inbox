@@ -184,7 +184,7 @@ Cursors, unread counts, the notifier's per-inbox watermarks and `read_messages {
 - `frontend/dist` is gitignored and built by `npm run prepare` (`vite build`), which `npm install` runs.
 - The build also emits the single-file hubs as `assets/code-inbox-hub.mjs` and `assets/code-inbox-hub.py` (the `hub-files` plugin in `frontend/vite.config.ts` over `scripts/hubFiles.mjs`) and defines `__HUB__` (`hubFacts()`, read through `frontend/src/hubFacts.ts`). A hub that does not build fails the whole build. No Python is needed.
 - `src/http.js` serves `.mjs` and `.py` under `assets/` as `application/octet-stream`, so the page only saves them. The backend holds the served extensions in memory: a change to them needs a plugin restart, not only a reload.
-- Under `npm run dev` nothing is emitted, so the two download links answer 404.
+- Under `npm run dev` nothing is emitted: the two download links answer 200 with the page's HTML, not a hub.
 - `.code-conductor/post-worktree-merge.sh` rebuilds it after a cc merge into the main checkout: `npm run prepare` when the merge changed `frontend/` or what the hub files are built from (`hub.js`, `hub-py`, `scripts`, `src`, `wire/spec.json`), `npm install` when it changed `package.json`, nothing when the target is a linked worktree. A build failure prints `BUILD FAILED` as the last line and does not fail the merge.
 - A backend restart does not rebuild the UI. A rebuild is live on page reload, because the backend reads `frontend/dist` from disk on each request.
 - A merge or pull that did not go through cc needs `npm run prepare` run by hand; until then the page serves the previous build, which can render blank against a changed `api/state`.
