@@ -433,7 +433,7 @@ All under the backend root; the page calls them relative (`api/...`). Every HTTP
 | `POST api/default-operator` | `{operatorId: string \| null}` | `{defaultOperator}`. `BAD_REQUEST` 400, `OPERATOR_UNKNOWN` 404 |
 | `POST api/mcp` | cc's tool call | below |
 
-The page's static files: `/` (and `/index.html`) and `/assets/<name>.(js\|css\|svg\|woff2)` from `frontend/dist`. An unbuilt UI answers 503 plain text. The page loads cc's `pluginBridge.js` and `pluginTheme.css` relatively (`../../pluginBridge.js`, `../../pluginTheme.css`), so they resolve under whatever URL prefix cc serves the page at. Standalone, `/pluginBridge.js` and `/pluginTheme.css` answer 404.
+The page's static files: `/` (and `/index.html`) and `/assets/<name>.(js\|css\|svg\|woff2\|mjs\|py)` from `frontend/dist` (`.mjs` and `.py`, the [hub downloads](hub.md#running-the-hub), as `application/octet-stream`). An unbuilt UI answers 503 plain text. The page loads cc's `pluginBridge.js` and `pluginTheme.css` relatively (`../../pluginBridge.js`, `../../pluginTheme.css`), so they resolve under whatever URL prefix cc serves the page at. Standalone, `/pluginBridge.js` and `/pluginTheme.css` answer 404.
 
 ## MCP tools
 

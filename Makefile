@@ -50,4 +50,4 @@ hub-py: ## Start the Python hub in the foreground (same HUB_HOST, HUB_PORT, HUB_
 test-py: ## Python hub tests: its unit tests, then the Node suites that run it (fails, never skips, without setup-py)
 	@test -x $(HUB_PY_VENV)/bin/python || { echo 'no $(HUB_PY_VENV): run make setup-py' >&2; exit 1; }
 	$(HUB_PY_VENV)/bin/python -m unittest discover -s hub-py/tests
-	CODE_INBOX_REQUIRE_PYHUB=1 node --test tests/hub.test.mjs tests/hubWs.test.mjs tests/vectors.test.mjs tests/pyhubCli.test.mjs tests/makefilePy.test.mjs
+	CODE_INBOX_REQUIRE_PYHUB=1 node --test tests/hub.test.mjs tests/hubWs.test.mjs tests/vectors.test.mjs tests/pyhubCli.test.mjs tests/hubFilePy.test.mjs tests/makefilePy.test.mjs

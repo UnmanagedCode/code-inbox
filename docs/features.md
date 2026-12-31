@@ -29,6 +29,13 @@ One transport at a time: **File share** or **Network**, picked with a radio. Ins
 | **Remove** (per connection) | Saves network mode without that connection | as **Add** |
 
 - Every network save stores the whole config and restarts the transport (sessions re-form at once).
+- **Run a hub:** with **Network** picked (File share shows nothing of it), the link **Can't reach each other directly? Run a hub**, under **Connect to**, opens a dialog; it is the page's only way there. It changes no setting and closes with **Close** or Esc. The dialog:
+  - offers the hub as one file, chosen by what the machine that runs it has: **Node** (`code-inbox-hub.mjs`) or **Python** (`code-inbox-hub.py`), each downloaded from this page, with its requirements;
+  - gives the commands to run it on one machine, on the same network or behind a tunnel (cloudflared, Tailscale Funnel), each with a **Copy** button ([how it copies](#copy-buttons)), and the address to add under **Connect to**;
+  - says that only one install per machine can accept direct connections on the default port, so the others untick **Accept direct connections** before **Add**;
+  - ends with the announce step: under **Identity**, a **Name**, **Save name**, then **Announce** on every install, without which the others' **Directory** does not list it. Once this install has announced, it asks this of the other installs only;
+  - names the hub's default port, or the next one up that this install's own listener (saved or bound) does not take, with `--port` added to every run command;
+  - states a hub's limits: it reads everything it relays, anyone with the address can join, it stores nothing, and it must speak the installs' wire version.
 - **Connections:** one row per configured connection: its address (a password or query value shown as `***`), what answered (`peer`, `hub`, or detecting), its state (connecting, connected, waiting to retry, idle: another direct session serves its peer, stopped), the identities it reached (names, else fingerprints), and why it is down as `CODE: message` (a socket error such as `ECONNREFUSED`; `CONNECTION_TIMEOUT`: no hello or handshake in time; `CONNECTION_PROTOCOL`: not a code-inbox endpoint or hub of the current wire version (also: `host:port` to a WebSocket listener); `TLS_UNTRUSTED`: the far end's TLS certificate did not verify (Node's reason is in the message; **Don't verify certificate** turns verification off for this connection); `WS_UPGRADE`: a `ws://`, `wss://` or `wss+insecure://` address whose far end did not upgrade (a TCP listener, or a tunnel's `502` while its origin is down, or an auth proxy's `401`: the address's credentials are missing or wrong); `WS_PROTOCOL` / `WS_LIMIT`: broken WebSocket frames; `CONNECTION_REFUSED`: the far end refused this install's proof, or proved one of this install's own identities; `CONNECTION_LIMIT`: no session slot was free when the far end answered; `CONNECTION_CLOSED`: the far end closed the connection during the handshake; `HUB_REFUSED`: the hub refused the registration; `HUB_DUPLICATE`: another install, or a second connection of this one, registered this identity on that hub, and this connection stopped until the settings are saved again).
 - **Certificate not verified:** a `wss+insecure://` row shows a warning ("Certificate not verified"): whoever intercepts that connection can read its traffic and the address's password or token.
 - **Network notes:** a connection carries no identity (whoever proves a key there becomes reachable); a hub reads every record it relays, sees who talks to whom, and shows everyone on it every other client's name and online times; contacts are dialed directly when a connection reaches them, else through the first hub that has them; to be reached through cloudflared or Tailscale Funnel, keep the listen host on loopback, choose WebSocket, and give others the tunnel's `wss://` URL; behind a code-hub share, that URL carries the share's credentials (`wss://user:password@host/`, or the share link's `wss://host/?__hubauth=<token>`).
@@ -48,11 +55,15 @@ A contact card is a signed announce: it says who someone is, not where they are.
 
 | Control | Does | Refused with |
 |---|---|---|
-| **Your contact card** + **Copy** | This install's current announce as a card (`code-inbox-card:v2:…`), copied to the clipboard to give to another human. "Announce to create your card" shows when there is none yet | — |
+| **Your contact card** + **Copy** | This install's current announce as a card (`code-inbox-card:v2:…`), copied to the clipboard ([how it copies](#copy-buttons)) to give to another human. "Announce to create your card" shows when there is none yet | — |
 | **Import** | Takes a pasted card: the identity appears in the directory and becomes a contact (kept across restarts), dialed through a hub that has it. Shows "Imported name (fingerprint)". The page says to add a connection to reach someone | `CARD_INVALID` (not a card, not a valid announce, or this install's own) |
 
 - A card is not needed to reach anyone: identities met on a connection or seen on a hub are in the directory already, and inviting one makes it a contact.
 - Importing the owner's card makes the owner a contact; members of a shared inbox need only a connection to the owner (or a common hub): the owner passes every member's messages on, also to members who were offline.
+
+### Copy buttons
+
+Every **Copy** button writes its text to the clipboard. Where the browser has no clipboard API (plain http other than localhost) or refuses it, the button selects the text where it is shown and copies the selection; if that fails too, it says so and leaves the text selected, to copy by hand.
 
 ### Directory
 

@@ -102,6 +102,26 @@ test('an unbuilt UI answers 503; a built one serves index.html', async () => {
   await app.close();
 });
 
+// Invariant: the built hub files are served only to be saved (octet-stream, nosniff); no other extension is, and
+// neither is one outside assets/.
+test('the hub files are served as downloads and nothing else new is served', async (t) => {
+  const dist = tmpDir();
+  fs.mkdirSync(path.join(dist, 'assets'));
+  for (const f of ['assets/x.mjs', 'assets/x.py', 'assets/x.sh', 'assets/x.json', 'x.mjs', 'x.py']) fs.writeFileSync(path.join(dist, f), 'content\n');
+  const { wire } = await import('../server.js');
+  const app = await wire({ dataDir: tmpDir(), distDir: dist, env: {}, log: { log() {}, warn() {}, error() {} } });
+  t.after(() => app.close());
+  const port = await listen(app.server);
+  for (const p of ['/assets/x.mjs', '/assets/x.py']) {
+    const r = await request(port, { path: p });
+    assert.equal(r.status, 200, p);
+    assert.equal(r.headers['content-type'], 'application/octet-stream', p);
+    assert.equal(r.text, 'content\n', p);
+    hasSecurityHeaders(r);
+  }
+  for (const p of ['/assets/x.sh', '/assets/x.json', '/x.mjs', '/x.py']) assert.equal((await request(port, { path: p })).status, 404, p);
+});
+
 // Invariant: the page's routes drive every human operation end to end.
 test('the REST routes drive the human operations', async () => {
   const cc = await fakeCc({ instances: [] });

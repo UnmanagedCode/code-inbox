@@ -132,6 +132,7 @@ make hub-py                                   # the Python hub, same flags (afte
 node hub.js [--host HOST] [--port PORT] [--proto tcp|ws]   # equivalent; or: npm run hub -- --host HOST --port PORT
 ```
 
+- On a machine without a checkout: download the hub as one Node or Python file from the page (Transport → **Network** → **Run a hub**, which gives the commands).
 - Listens on `127.0.0.1:HUB_DEFAULT_PORT` by default. Expose it deliberately: `--host 0.0.0.0` (or an interface IP), an SSH tunnel or reverse proxy to loopback, or `--proto ws` behind an HTTP(S) tunnel (TLS from the tunnel: [docs/hub.md → Behind a tunnel](docs/hub.md#behind-a-tunnel)). A non-loopback host logs a warning.
 - `make setup` only checks Node (`engines.node`). Stores nothing, holds no key, needs no `npm install` and no cc. SIGTERM / SIGINT stop it; a restart loses nothing.
 - Every install that uses it adds a connection to its `host:port` (or its `ws://` / `wss://` address); an install may use several hubs. The hub tells every client who else is on it (fingerprints and names); it cannot forge a sender, but it reads every record and sees who talks to whom.

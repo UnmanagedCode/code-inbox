@@ -36,6 +36,25 @@ describe('ContactsPanel', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(CARD));
   });
 
+  // Invariant: when the clipboard API is missing or refuses, the card is selected and copied; if that fails too, Copy
+  // says so and leaves the card selected.
+  const refusing = { writeText: async () => { throw new Error('not allowed'); } };
+  for (const [title, clipboard] of [['is missing', undefined], ['refuses', refusing]] as const) {
+    for (const works of [true, false]) {
+      it(`when the clipboard ${title}, copies the selected card${works ? '' : ', and failing that leaves it selected'}`, async () => {
+        Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+        const selected = () => { const box = screen.getByRole('textbox', { name: 'Your contact card' }) as HTMLTextAreaElement; return box.value.slice(box.selectionStart, box.selectionEnd); };
+        const copied: string[] = [];
+        document.execCommand = vi.fn(() => { copied.push(selected()); return works; });
+        render(<ContactsPanel state={tcp()} refresh={() => {}} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        expect((await screen.findByRole('status')).textContent).toContain(works ? 'Copied.' : 'Copying failed');
+        expect(copied).toEqual([CARD]);
+        if (!works) expect(selected()).toBe(CARD);
+      });
+    }
+  }
+
   // Invariant: with no card yet there is nothing to copy.
   it('without a card, Copy is disabled', () => {
     render(<ContactsPanel state={tcp({ card: null })} refresh={() => {}} />);

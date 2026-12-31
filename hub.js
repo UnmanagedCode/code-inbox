@@ -1,12 +1,14 @@
 // The hub's command-line entry: `node hub.js --host H --port P --proto tcp|ws` (docs/hub.md → Running the hub). Thin wiring over
 // src/hub/hub.js, behind a direct-run guard like server.js. Imports nothing of the plugin host.
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import net from 'node:net';
 import { HUB_DEFAULT_PORT, createHub, isLoopbackHost, validateHubListen } from './src/hub/hub.js';
 
-const USAGE = `usage: node hub.js [--host HOST] [--port PORT] [--proto PROTO]
+// The usage line names the file that was run: the downloadable single file has its own name.
+const USAGE = `usage: node ${path.basename(process.argv[1] ?? 'hub.js')} [--host HOST] [--port PORT] [--proto PROTO]
   --host   the address to listen on (default 127.0.0.1; 0.0.0.0 or an interface IP exposes the hub)
   --port   the TCP port (default ${HUB_DEFAULT_PORT}; 0 = ephemeral)
   --proto  tcp (default) or ws: ws accepts WebSocket upgrades, for a TLS tunnel (cloudflared, Tailscale Funnel) to front`;
@@ -43,4 +45,5 @@ async function main() {
   process.on('SIGINT', stop);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+// Resolved: import.meta.url is the real file, and argv[1] may reach it through a symlink.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

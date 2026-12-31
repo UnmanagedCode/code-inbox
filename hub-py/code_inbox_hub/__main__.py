@@ -7,7 +7,9 @@ import sys
 from .addr import HubInvalid, is_loopback_host, validate_hub_listen
 from .hub import HUB_DEFAULT_PORT, create_hub
 
-USAGE = f"""usage: python -m code_inbox_hub [--host HOST] [--port PORT] [--proto PROTO]
+def usage(prog):
+    """The usage text; `prog` is the command that runs this hub."""
+    return f"""usage: {prog} [--host HOST] [--port PORT] [--proto PROTO]
   --host   the address to listen on (default 127.0.0.1; 0.0.0.0 or an interface IP exposes the hub)
   --port   the TCP port (default {HUB_DEFAULT_PORT}; 0 = ephemeral)
   --proto  tcp (default) or ws: ws accepts WebSocket upgrades, for a TLS tunnel (cloudflared, Tailscale Funnel) to front"""
@@ -55,18 +57,18 @@ def parse_args(argv):
     return values
 
 
-def config(argv):
+def config(argv, prog):
     """(host, port, proto), or None after printing why (and the usage) to stderr; exits 0 after printing help."""
     try:
         values = parse_args(argv)
         if values.get('help'):
-            print(USAGE)
+            print(usage(prog))
             sys.exit(0)
         port = values.get('port')
         port = HUB_DEFAULT_PORT if port is None else (int(port) if len(port) <= 5 and port.isascii() and port.isdigit() else float('nan'))
         return validate_hub_listen(values.get('host', '127.0.0.1'), port, values.get('proto', 'tcp'))
     except (UsageError, HubInvalid) as err:
-        print(f'{err}\n{USAGE}', file=sys.stderr)
+        print(f'{err}\n{usage(prog)}', file=sys.stderr)
         return None
 
 
@@ -99,8 +101,8 @@ async def main(host, port, proto):
     return 0
 
 
-def run():
-    cfg = config(sys.argv[1:])
+def run(prog='python -m code_inbox_hub'):
+    cfg = config(sys.argv[1:], prog)
     if cfg is None:
         sys.exit(2)
     # An explicit selector loop: the hub drives sockets through add_reader / add_writer.
