@@ -81,14 +81,14 @@ export function HubDialog({ taken, announced, onClose }: { taken: number[]; anno
         <h3>Connect to it</h3>
         <p>On every install, add the hub&apos;s address under &quot;Connect to&quot;:</p>
         <ul>
-          <li>One machine: <Command text={`127.0.0.1:${port}`} /></li>
+          <li>One machine: <Command text={`127.0.0.1:${port}`} />Only one install on it can accept direct connections on the default port, so on the others untick &quot;Accept direct connections&quot; before pressing Add.</li>
           <li>Same network: the IP address of the machine running the hub, followed by <code className="mono">:{port}</code>.</li>
           <li>Tunnel: the https:// address the tunnel shows, with https changed to wss. A cloudflared address made this way changes every time you start it.</li>
         </ul>
         <p role="note" aria-label="Announce step">
           {announced
-            ? 'Then, on every other install, under Identity, press Save name and Announce, or it won\'t show in your Directory.'
-            : 'Then, on every install, under Identity, press Save name and Announce, or the others\' Directory won\'t list it.'}
+            ? 'Then, on every other install, under Identity, type a Name, press Save name, then Announce, or it won\'t show in your Directory.'
+            : 'Then, on every install, under Identity, type a Name, press Save name, then Announce, or the others\' Directory won\'t list it.'}
         </p>
 
         <h3>Limits</h3>

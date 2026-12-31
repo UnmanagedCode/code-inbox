@@ -198,4 +198,15 @@ describe('TransportPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /Run a hub/ }));
     expect(screen.getByRole('button', { name: `Copy 127.0.0.1:${HUB.port + 2}` })).toBeTruthy();
   });
+
+  // Invariant: the dialog is told this install has announced exactly when the state names what it announced.
+  it('tells the dialog whether this install has announced', () => {
+    for (const [announcedName, asked] of [[null, /every install/], ['alice', /every other install/]] as const) {
+      const state = { ...network(), identity: { announcedName } } as unknown as State;
+      const { unmount } = render(<TransportPanel state={state} refresh={() => {}} />);
+      fireEvent.click(screen.getByRole('button', { name: /Run a hub/ }));
+      expect(screen.getByRole('note', { name: 'Announce step' }).textContent).toMatch(asked);
+      unmount();
+    }
+  });
 });
