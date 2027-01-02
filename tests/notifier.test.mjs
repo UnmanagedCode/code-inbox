@@ -94,7 +94,7 @@ test('a default operator without a conductor spawns, titles, then sends one firs
   await s.fromBob(s.P, 2);
   await s.tick();
   assert.deepEqual(s.sequence(), ['POST /api/instances', 'PUT /api/sessions/N1/title', 'POST /mcp/tools/send_prompt']);
-  assert.deepEqual(s.cc.state.spawns, [{ project: '.conduct', role: 'conductor', mode: 'bypassPermissions' }]);
+  assert.deepEqual(s.cc.state.spawns, [{ project: '.conduct', role: 'conductor', mode: 'act' }]);
   assert.deepEqual(s.cc.state.titles, [{ sessionId: 'N1', title: 'alpha' }]);
   assert.equal(s.cc.state.prompts.length, 1);
   const [{ sessionId, text, plugin }] = s.cc.state.prompts;
