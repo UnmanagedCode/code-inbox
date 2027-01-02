@@ -480,7 +480,7 @@ Base URLs come from the child env cc sets (`CONDUCTOR_URL`, `CONDUCTOR_MCP_URL`)
 | Route | Used for |
 |---|---|
 | `GET $CONDUCTOR_URL/api/instances` | Whether an operator's remembered conductor is live (a row with its `sessionId` whose `status` is not `exited` or `crashed`; `displayStatus` is display only), and the page's conductor status |
-| `POST $CONDUCTOR_URL/api/instances` `{project: '.conduct', role: 'conductor', mode: 'bypassPermissions'}` | Starts an operator's conductor: a normal top-level session (not `pristine`, not `persistent`). 201 carries the new `sessionId`; any other answer is `SPAWN_REFUSED`. Has a `NOTIFY_SPAWN_TIMEOUT_MS` deadline |
+| `POST $CONDUCTOR_URL/api/instances` `{project: '.conduct', role: 'conductor', mode: 'act'}` | Starts an operator's conductor: a normal top-level session (not `pristine`, not `persistent`). 201 carries the new `sessionId`; any other answer is `SPAWN_REFUSED`. Has a `NOTIFY_SPAWN_TIMEOUT_MS` deadline |
 | `PUT $CONDUCTOR_URL/api/sessions/:sessionId/title` `{title}` | Sets the new conductor's title (the operator's name) before its first prompt. A refusal is `TITLE_REFUSED` |
 | `POST $CONDUCTOR_MCP_URL/tools/send_prompt` `{sessionId, text, plugin: 'code-inbox'}` | The notification, anonymously, through the REST alias, marked by `plugin` as this plugin's and not the user's (a cc without the argument refuses the call), whatever the conductor is doing (into a busy one it steers the turn). Delivered when HTTP 200 carries no `ok: false`, `code` or `error` |
 

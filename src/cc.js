@@ -10,7 +10,7 @@ export const isLiveRow = (row) => row.status !== 'exited' && row.status !== 'cra
 
 // The New-conductor body of cc's UI minus `pristine` (which would hide the row and make it reapable). `mode` is
 // explicit because cc's default is plan; `persistent` is omitted: the conductor is archived on exit.
-const SPAWN_BODY = { project: '.conduct', role: 'conductor', mode: 'bypassPermissions' };
+const SPAWN_BODY = { project: '.conduct', role: 'conductor', mode: 'act' };
 
 export function createCc({ env = process.env, timeoutMs = CC_TIMEOUT_MS, log = console } = {}) {
   async function ccFetch(name, path, { method = 'GET', body, timeoutMs: deadlineMs = timeoutMs } = {}) {
